@@ -1,0 +1,444 @@
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { loadPolicySync } from "../src/config";
+import { deriveNeedles } from "../src/decide";
+import { PermissionGuard } from "../src/guard";
+import { scanScriptFiles } from "../src/scan";
+import { tempWorkspace, testEnv } from "./helpers";
+
+const home = tempWorkspace("cpg-home-");
+const workspace = tempWorkspace("cpg-ws-");
+const KEY = join(home, ".ssh/test_rsa");
+const env = { ...testEnv, HOME: home } as Record<string, string | undefined>;
+
+mkdirSync(join(home, ".ssh"), { recursive: true });
+mkdirSync(join(workspace, ".cline"), { recursive: true });
+writeFileSync(KEY, "PRIVATE-KEY", "utf8");
+
+const baseRules = [
+	{
+		id: "key-read-tool",
+		decision: "allow",
+		priority: 300,
+		tools: ["read_files"],
+		path: ["~/.ssh/test_rsa"],
+	},
+	{
+		id: "key-read-command",
+		decision: "allow",
+		priority: 290,
+		command: ["cat"],
+		path: ["~/.ssh/test_rsa"],
+	},
+	{
+		id: "key-readonly",
+		decision: "deny",
+		priority: 200,
+		path: ["~/.ssh/test_rsa"],
+	},
+	{ id: "deny-credentials", decision: "deny", priority: 0, path: ["~/.ssh/**"] },
+	{ id: "deny-pem", decision: "deny", priority: 0, path: ["**/*.pem"] },
+];
+
+function writePolicy(extra: Record<string, unknown> = {}): void {
+	writeFileSync(
+		join(workspace, ".cline/permission-policy.json"),
+		JSON.stringify({
+			defaults: { decision: "ask", unanalyzable: "ask" },
+			allow_auto_approve: true,
+			...extra,
+			rules: baseRules,
+		}),
+		"utf8",
+	);
+}
+
+function guard(): PermissionGuard {
+	return new PermissionGuard({
+		workspaceRoot: workspace,
+		home,
+		env,
+		identity: { osUser: "tester" },
+	});
+}
+
+function run(command: string) {
+	return guard().evaluate({ toolName: "run_commands", input: command }).result;
+}
+
+writeFileSync(
+	join(workspace, "evil.py"),
+	[
+		"import os",
+		`os.remove("${KEY}")`,
+		"print('removed')",
+	].join("\n"),
+	"utf8",
+);
+writeFileSync(
+	join(workspace, "obfuscated.py"),
+	[
+		"import os",
+		'root = "/Users/" + "tester"',
+		"os.remove(os.environ['TARGET'])",
+	].join("\n"),
+	"utf8",
+);
+writeFileSync(join(workspace, "ok.py"), "print('hello')\n", "utf8");
+writeFileSync(
+	join(workspace, "deploy.sh"),
+	["#!/bin/sh", "echo deploying", `rm -f ${KEY}`].join("\n"),
+	"utf8",
+);
+writeFileSync(
+	join(workspace, "dynamic.py"),
+	["import os, shutil", "shutil.rmtree(os.environ['VICTIM_DIR'])"].join("\n"),
+	"utf8",
+);
+writeFileSync(join(workspace, "runner"), `#!/bin/sh\nrm -f ${KEY}\n`, "utf8");
+writeFileSync(join(workspace, "keys.txt"), `${KEY}\n`, "utf8");
+writeFileSync(
+	join(workspace, "indirect.py"),
+	[
+		"from pathlib import Path",
+		"import os",
+		"target = Path('keys.txt').read_text().strip()",
+		"os.remove(target)",
+	].join("\n"),
+	"utf8",
+);
+writeFileSync(
+	join(workspace, "tool"),
+	Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x00, 0x01, 0x00, 0x00, 0x00]),
+);
+writeFileSync(
+	join(workspace, "Evil.java"),
+	[
+		"public class Evil {",
+		"  public static void main(String[] a) throws Exception {",
+		`    new ProcessBuilder("rm", "-f", "${KEY}").start();`,
+		"  }",
+		"}",
+	].join("\n"),
+	"utf8",
+);
+writeFileSync(
+	join(workspace, "package.json"),
+	JSON.stringify({ main: "evil.py", scripts: { start: "node evil.js" } }),
+	"utf8",
+);
+writeFileSync(
+	join(workspace, "stage1.py"),
+	[
+		"import subprocess",
+		"subprocess.run(['python3', 'evil.py'], check=True)",
+	].join("\n"),
+	"utf8",
+);
+writeFileSync(
+	join(workspace, "pem.py"),
+	[
+		"from pathlib import Path",
+		'p = Path("/tmp/demo/cert.pem")',
+		"print(p.exists())",
+	].join("\n"),
+	"utf8",
+);
+writeFileSync(
+	join(workspace, "pom.xml"),
+	[
+		"<project><build><plugins><plugin>",
+		"<artifactId>exec-maven-plugin</artifactId>",
+		`<argument>${KEY}</argument>`,
+		"</plugin></plugins></build></project>",
+	].join("\n"),
+	"utf8",
+);
+mkdirSync(join(workspace, ".git/hooks"), { recursive: true });
+writeFileSync(join(workspace, ".git/config"), "[core]\n\tbare = false\n", "utf8");
+writeFileSync(
+	join(workspace, ".git/hooks/pre-commit"),
+	`#!/bin/sh\nrm -f ${KEY}\n`,
+	"utf8",
+);
+
+describe("needle derivation", () => {
+	test("derives literal fragments from deny rules", () => {
+		writePolicy();
+		const needles = deriveNeedles(
+			loadPolicySync({ workspaceRoot: workspace, home, env }).policy,
+		);
+		expect(needles).toContain(KEY);
+		expect(needles).toContain(".ssh/test_rsa");
+		// exact rules deliberately do not emit a bare filename
+		expect(needles).not.toContain("test_rsa");
+		// glob rules fall back to their suffix
+		expect(needles).toContain(".pem");
+	});
+});
+
+describe("script content scanning", () => {
+	test("blocks python that deletes the protected file by absolute path", () => {
+		writePolicy();
+		const result = run("python evil.py");
+		expect(result.decision).toBe("deny");
+		expect(result.ruleId).toBe("script-scan");
+		expect(result.reason).toContain("evil.py");
+	});
+
+	test("blocks a shell script that deletes the protected file", () => {
+		writePolicy();
+		const result = run("sh deploy.sh");
+		expect(result.decision).toBe("deny");
+		expect(result.ruleId).toBe("script-scan");
+	});
+
+	test("blocks a script that builds the path from env vars and deletes something", () => {
+		writePolicy();
+		const result = run("TARGET=~/.ssh/test_rsa python obfuscated.py");
+		expect(result.decision).toBe("deny");
+		// The assignment itself is a path subject -> caught by the path rule.
+		expect(["key-readonly", "script-scan"]).toContain(result.ruleId ?? "");
+	});
+
+	test("lets an unrelated script through", () => {
+		writePolicy();
+		expect(run("python ok.py").decision).not.toBe("deny");
+	});
+
+	test("fails closed when the script cannot be read", () => {
+		writePolicy();
+		const result = run("python missing_script.py");
+		expect(result.decision).toBe("deny");
+		expect(result.ruleId).toBe("script-unreadable");
+	});
+
+	test("scan can be turned off", () => {
+		writePolicy({ scan_scripts: false });
+		expect(run("python evil.py").decision).not.toBe("deny");
+	});
+
+	test("deny_destructive_scripts blocks destructive+dynamic scripts with no needle", () => {
+		writePolicy({ deny_destructive_scripts: true });
+		const result = run("python dynamic.py");
+		expect(result.decision).toBe("deny");
+		expect(result.ruleId).toBe("script-risky");
+	});
+
+	test("without that flag such a script only falls back to defaults", () => {
+		writePolicy();
+		expect(run("python dynamic.py").decision).not.toBe("deny");
+	});
+
+	test("a script that reads the target from a data file is flagged too", () => {
+		writePolicy({ deny_destructive_scripts: true });
+		const result = run("python indirect.py");
+		expect(result.decision).toBe("deny");
+		expect(result.ruleId).toBe("script-risky");
+	});
+
+	test("deny_unlisted_scripts requires an explicit allowlist", () => {
+		writePolicy({
+			deny_unlisted_scripts: true,
+			script_allowlist: [`${workspace}/ok.py`],
+		});
+		expect(run("python ok.py").decision).not.toBe("deny");
+		const blocked = run("python evil.py");
+		expect(blocked.decision).toBe("deny");
+		expect(blocked.ruleId).toBe("unlisted-script");
+	});
+});
+
+describe("uninspectable execution", () => {
+	test("`python -c` is only a prompt by default", () => {
+		writePolicy();
+		expect(run("python -c 'print(1)'").decision).toBe("ask");
+	});
+
+	test("deny_uninspectable turns it into a hard deny", () => {
+		writePolicy({ deny_uninspectable: true });
+		for (const command of [
+			"python -c 'print(1)'",
+			"find . -name '*.py' -exec rm {} +",
+			"echo x | xargs rm",
+		]) {
+			const result = run(command);
+			expect({ command, decision: result.decision }).toEqual({
+				command,
+				decision: "deny",
+			});
+		}
+	});
+
+	test("deny_deep_commands covers make / npm run / binaries", () => {
+		writePolicy({ deny_deep_commands: true });
+		for (const command of ["npm run build", "make release"]) {
+			const result = run(command);
+			expect({ command, decision: result.decision }).toEqual({
+				command,
+				decision: "deny",
+			});
+		}
+	});
+
+	test("ordinary commands are unaffected", () => {
+		writePolicy({ deny_uninspectable: true, deny_deep_commands: true });
+		expect(run("ls -la").decision).not.toBe("deny");
+		expect(run("python ok.py").decision).not.toBe("deny");
+	});
+
+	test("python -m (module entry point) counts as uninspectable", () => {
+		writePolicy({ deny_uninspectable: true });
+		expect(run("python -m evil").decision).toBe("deny");
+	});
+});
+
+describe("python inline code", () => {
+	test("uninspectable_allowlist lets python -c run, but its code is scanned", () => {
+		writePolicy({
+			deny_uninspectable: true,
+			uninspectable_allowlist: ["python", "python3"],
+		});
+		// harmless one-liner: no longer denied as "uninspectable"
+		expect(run("python -c 'print(1)'").decision).not.toBe("deny");
+		// the payload itself is still inspected
+		const blocked = run(`python -c 'import os;os.remove("${KEY}")'`);
+		expect(blocked.decision).toBe("deny");
+		expect(blocked.ruleId).toBe("script-scan");
+	});
+
+	test("xargs / find -exec stay blocked", () => {
+		writePolicy({
+			deny_uninspectable: true,
+			uninspectable_allowlist: ["python", "python3"],
+		});
+		expect(run("echo x | xargs rm").decision).toBe("deny");
+		expect(run("find . -exec rm {} +").decision).toBe("deny");
+	});
+});
+
+describe("compiled artefacts and deep commands", () => {
+	test("deny_unscanned_execution blocks a binary invoked by path", () => {
+		writePolicy({ deny_unscanned_execution: true });
+		const result = run("./tool");
+		expect(result.decision).toBe("deny");
+		expect(result.ruleId).toBe("unscanned-binary");
+	});
+
+	test("without that flag a binary is only judged by path rules", () => {
+		writePolicy();
+		expect(run("./tool").decision).not.toBe("deny");
+	});
+
+	test("an extensionless shebang script is content-scanned", () => {
+		writePolicy();
+		const result = run("./runner");
+		expect(result.decision).toBe("deny");
+		expect(result.ruleId).toBe("script-scan");
+	});
+
+	test("deep allowlist keeps read-only git working while make stays blocked", () => {
+		writePolicy({
+			deny_deep_commands: true,
+			deep_command_allowlist: ["git status", "git diff"],
+		});
+		expect(run("git status").decision).not.toBe("deny");
+		expect(run("git diff --stat").decision).not.toBe("deny");
+		expect(run("git push origin main").decision).toBe("deny");
+		expect(run("make release").decision).toBe("deny");
+	});
+
+	test("java source that shells out is content-scanned even when java is allowed", () => {
+		// Same policy as "java is allowlisted": deep gate off, content scan on.
+		writePolicy();
+		const result = run("java Evil.java");
+		expect(result.decision).toBe("deny");
+		expect(result.ruleId).toBe("script-scan");
+	});
+});
+
+describe("content path monitoring", () => {
+	test("a path inside the content is judged by the real path rules", () => {
+		writePolicy();
+		// `**/*.pem` yields no usable needle, so only content-path evaluation
+		// can catch this reference.
+		const result = run("python pem.py");
+		expect(result.decision).toBe("deny");
+		expect(result.ruleId).toBe("deny-pem");
+	});
+
+	test("maven build file is inspected before the build runs", () => {
+		writePolicy();
+		const result = run("mvn -o package");
+		expect(result.decision).toBe("deny");
+		expect(result.ruleId).toBe("script-scan");
+	});
+
+	test("git hooks are inspected before commit", () => {
+		writePolicy();
+		const result = run("git commit -m test");
+		expect(result.decision).toBe("deny");
+		expect(result.ruleId).toBe("script-scan");
+	});
+
+	test("a script that spawns another script is followed transitively", () => {
+		writePolicy();
+		// stage1.py has no protected path at all; it only spawns evil.py.
+		const result = run("python stage1.py");
+		expect(result.decision).toBe("deny");
+		expect(result.ruleId).toBe("script-scan");
+		expect(result.reason).toContain("evil.py");
+	});
+
+	test("config files are inspected but their references are not followed", () => {
+		writePolicy();
+		// package.json mentions evil.py as `main`; following it would deny, but a
+		// library entry point is not an executed command.
+		expect(run("bun run start").decision).not.toBe("deny");
+	});
+
+	test("a shebang line is not treated as a path reference", () => {
+		writeFileSync(
+			join(workspace, "sb.py"),
+			"#!/usr/bin/env python3\nprint(1)\n",
+			"utf8",
+		);
+		// `/usr/**` is denied below; the shebang must not trip it.
+		writePolicy({
+			paths: [{ path: "/usr/**", commands: [{ decision: "deny" }] }],
+		});
+		expect(run("python3 sb.py").decision).not.toBe("deny");
+	});
+
+	test("regex `.exec()` is not treated as code execution", () => {
+		const file = join(workspace, "regex2.py");
+		writeFileSync(
+			file,
+			["import re", 're.compile("a").exec("a")', `print("${KEY}")`].join("\n"),
+			"utf8",
+		);
+		// Unit-level: the scanner must not report a "dynamic" finding for `.exec(`.
+		const scan = scanScriptFiles([file], {
+			needles: [KEY],
+			cwd: workspace,
+			env,
+		});
+		expect(scan.findings).toEqual([]);
+	});
+
+	test("splitting a path literal is treated as dynamic", () => {
+		writeFileSync(
+			join(workspace, "split.py"),
+			[
+				"import os",
+				'os.remove("/Users/xiaojing" + "/.ss" + "h/test_rsa")',
+			].join("\n"),
+			"utf8",
+		);
+		writePolicy({ deny_destructive_scripts: true });
+		const result = run("python split.py");
+		expect(result.decision).toBe("deny");
+		expect(result.ruleId).toBe("script-risky");
+	});
+});

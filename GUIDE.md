@@ -1,0 +1,388 @@
+# cline-permission-guard 使用手册
+
+> 一句话：给 Cline（Desktop / CLI / Kanban）装一个**按 path + 命令决定 allow / ask / deny** 的守卫，
+> 并让它**读得懂脚本内容**，从而挡住"把危险操作藏进文件里"的绕过。
+
+> 网页版：[`GUIDE.html`](./GUIDE.html)（单文件、内嵌样式、自动目录）。
+> 本文是唯一事实来源，改完执行 `bun scripts/build-doc.ts` 重新生成 HTML。
+
+---
+
+## 0. 它到底能挡住什么
+
+| 你想防的事 | 它怎么挡 |
+|---|---|
+| 模型读/删你的私钥、`.env`、云凭据 | `path` 规则直接 deny |
+| 模型改系统目录（`/etc`、`/usr`） | 同上 |
+| 模型偷偷把 `rm -rf ~/.ssh` 写进 `evil.py` 再执行 | **内容扫描**：先读到"要执行哪个文件"，再扫文件内容 |
+| 模型先写脚本、再写一个脚本去调它（两段式/跨语言） | **传递闭包**：顺着 `import` / `subprocess` 往下追 2 层 |
+| 模型把路径拆成 `"/Users/x" + "/.ss" + "h/key"` | **混淆识别**：字面量拼接 = 动态构造 → deny |
+| 模型从 `keys.txt` 读路径再删 | **数据来源识别**：`.read_text()` 等 + 写删 API → deny |
+| 模型用 `make` / `npm run` / 编译产物间接执行 | `deny_deep_commands` / `deny_unscanned_execution` |
+| 模型在 `.git/hooks` 里埋代码，等你 commit | `path` 规则 deny `.git/hooks/**` |
+
+它**不是**内核级沙箱（这一点在后面第 9 节说清楚）。
+
+---
+
+## 1. 五分钟上手
+
+```bash
+# ① 安装（装到 ~/.cline/plugins，Desktop/CLI 共用）
+cline plugin install /Users/xiaojing/cline-permission-guard
+
+# ② 写策略（全局，CLI 与 Desktop 都读这一份）
+cp /Users/xiaojing/cline-permission-guard/examples/permission-policy.json ~/.cline/permission-policy.json
+
+# ③ 重启 Cline Desktop（插件代码只在启动时加载；策略改动是热生效的）
+```
+
+日常三个命令：
+
+```bash
+bun scripts/check.ts          # 自检：环境 / 插件是否被发现 / 策略是否解析成功
+bun scripts/verify-policy.ts  # 拿你当前真实策略跑一遍固定场景，看每条命令会被怎么判
+tail -f ~/.cline/permission-audit.jsonl   # 审计：每次判定一条 JSON
+```
+
+---
+
+## 2. 它是怎么工作的（一张图看懂）
+
+```
+模型发起一次工具调用（read_files / editor / run_commands / mcp_xxx …）
+        │
+        ▼
+① 抽取「主体」：这次调用真正碰了哪些 path、跑了哪些命令
+        │
+        ▼
+② 依次过错 7 道门（任意一道 deny 就是 deny，取最严）
+        │
+        ▼
+③ 结果 = deny > ask > allow
+        │
+        ├─ deny  → { skip: true }       命令不执行，理由回给模型
+        ├─ ask   → 弹窗让你决定
+        └─ allow → 直接执行（策略里 allow_auto_approve 时）
+```
+
+七道门，按执行顺序：
+
+| # | 门 | 谁开的 | 挡什么 |
+|---|---|---|---|
+| 1 | **path/命令规则**（`paths`） | 你配置 | 私钥、系统目录、策略文件、git hooks… |
+| 2 | **无法静态分析**（`deny_uninspectable`） | 开关 | `python -c`、`xargs`、`find -exec`、`eval`、动态 `sh -c` |
+| 3 | **内联代码扫描** | `scan_scripts` | 第 2 门豁免的 `-c/-e` 代码文本，照样扫 |
+| 4 | **deep 命令**（`deny_deep_commands`） | 开关 + 白名单 | `make`、`npm run`、`docker`、`git push`… |
+| 5 | **执行体识别** | `deny_unscanned_execution` | 直接按路径跑二进制/编译产物 |
+| 6 | **内容扫描** | `scan_scripts` | 要执行的脚本/构建文件里的路径与写删操作 |
+| 7 | **合并裁决** | 内建 | 所有主体的判定取最严，再交给 Cline |
+
+第 6 道门是核心，它做四件事：
+
+1. **字面量匹配（needle）** — 从你的 `deny/ask` 路径规则里抽出路径片段；
+2. **把内容里的路径当真** — 脚本里出现的 `"/Users/x/.ssh/x.pem"` 会 canonicalize 后按**真实路径规则**再判一次（所以 glob 规则 `**/*.pem` 也能生效）；
+3. **传递闭包** — `subprocess.run(["python","x.py"])`、`import ./lib` 会跟下去（≤2 层 / ≤16 文件 / 单文件 ≤256KB）；
+4. **写删 API + 动态构造** — `os.remove`/`Files.delete`/`ProcessBuilder`/`child_process`…；`os.environ`/`sys.argv`/`.read_text()`/`"a"+"b"`/base64 → 判为"看不透"。
+
+---
+
+## 3. 配置文件总览（`~/.cline/permission-policy.json`）
+
+加载顺序（同时存在时**都加载**，越靠下优先级越高）：
+
+```
+$CLINE_PERMISSION_GUARD_CONFIG            （显式指定，测试用）
+$CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.json）
+<你的仓库>/.cline/permission-policy.json    （项目级，优先）
+```
+
+### 3.1 基础开关（默认值 → 你当前值）
+
+| 键 | 类型 | 默认 | 你现在 | 作用 |
+|---|---|---|---|---|
+| `defaults.decision` | `allow\|ask\|deny` | `ask` | `ask` | 所有规则都没命中时怎么办 |
+| `defaults.unanalyzable` | 同上 | `ask` | `ask` | 无法静态分析、且没开 `deny_uninspectable` 时的判定 |
+| `defaults.case_insensitive` | `bool\|"auto"` | `auto` | `auto` | `auto` = macOS/Windows 上忽略大小写 |
+| `allow_auto_approve` | `bool` | `true` | `true` | `true`：`allow` 直接执行不弹窗；`false`：`allow` 交给 Cline 自己的审批设置 |
+| `on_config_error` | `deny_all\|defaults` | `deny_all` | `deny_all` | 策略写坏了怎么办（默认全拒：宁可不干活，也别放行） |
+| `rewrite_paths` | `bool` | `false` | `false` | 把 `editor` 的 `path` 改写成真实路径，保证"检查的就是执行的" |
+| `audit.enabled` / `path` / `max_field_length` | | `true` / `~/.cline/permission-audit.jsonl` / `2000` | 同默认 | 审计文件与截断长度 |
+
+### 3.2 内容扫描
+
+| 键 | 默认 | 你现在 | 作用 |
+|---|---|---|---|
+| `scan_scripts` | `true` | `true` | **总开关**：执行前读取脚本/构建文件内容并扫描 |
+| `on_unreadable_script` | `deny` | `deny` | 脚本读不到（不存在/无权限/超大）时怎么办（默认拒 = fail-closed） |
+| `deny_destructive_scripts` | `false` | `true` | "写删 API + 动态构造"同时出现就拒，**不需要**提到受保护路径 |
+| `scan_ignore` | `[]` | `["…/scripts/verify-policy.ts"]` | 不扫这些文件。**每一项都是一个洞**，只列具体文件，别写目录 |
+
+### 3.3 看不透的执行 / 构建工具
+
+| 键 | 默认 | 你现在 | 作用 |
+|---|---|---|---|
+| `deny_uninspectable` | `false` | `true` | 拒 `python -c`、`xargs`、`find -exec`、`eval`、动态 `sh -c` |
+| `uninspectable_allowlist` | `[]` | `["python","python3"]` | 上一条的豁免程序；**被豁免程序的 `-c` 代码仍会被内联扫描** |
+| `deny_deep_commands` | `false` | `true` | 拒 `make`/`npm`/`docker`/`git`/`curl`…（载荷在别的文件里，看不透） |
+| `deep_command_allowlist` | `[]` | `git, java, javac, mvn, mvnw, gradle, gradlew, bun test, bun scripts/*` | 上一条的白名单（支持 `"git status"` 前缀、`/regex/`） |
+| `deny_unscanned_execution` | `false` | `true` | 直接按路径执行**二进制/编译产物** → 拒；纯文本脚本转内容扫描 |
+| `deny_unlisted_scripts` | `false` | **关闭** | 只允许 `script_allowlist` 里的脚本执行。**因为模型能往可写目录放脚本，它对"主动规避"几乎没有价值**，所以没用它 |
+| `script_allowlist` | `[]` | 未配置 | 上一条的白名单 |
+
+---
+
+## 4. `paths`：唯一需要你日常维护的部分
+
+**path 在前，命令在后；数组顺序就是优先级**（从上往下第一个命中的生效）。
+
+```jsonc
+{
+  "id": "test-key",                        // 可选，会出现在报错和审计里
+  "path": "~/.ssh/test_rsa",               // 字符串或数组；支持 ~ 与 glob
+  "description": "测试私钥：只读",           // 可选，写给人看
+  "commands": [
+    { "tools": ["read_files"], "decision": "allow" },             // ① 读类工具
+    { "command": ["cat","head","stat"], "decision": "allow" },    // ② 只读命令
+    { "decision": "deny", "reason": "只读文件" }                   // ③ 兜底：其余全拒
+  ]
+}
+```
+
+| 写法 | 含义 |
+|---|---|
+| `command: ["rm","mv"]` | shell 命令：program 名 / argv 前缀（`"git status"`）/ `/正则/` |
+| `tools: ["editor"]` | Cline 工具名：`read_files`、`editor`、`apply_patch`、`mcp_*` |
+| `command: "*"` 或两者都不写 | 该 path 下的**任何**操作 |
+| 不写 `path` | 不限路径，只按命令匹配（例：`sudo` 一律拒） |
+| `user: ["a@b.com"]` | 再加一维：只对某用户生效（宿主注入的 email/distinctId，模型改不了） |
+| `reason` | deny 时回给模型的说明 |
+
+### 4.1 你当前这 12 组，逐条读懂
+
+| # | id | path | 效果 |
+|---|---|---|---|
+| 1 | `test-key` | `~/.ssh/test_rsa` | 读放行（`read_files` + `cat/head/stat/…`），**其余全拒**（改/删/移/复制外泄） |
+| 2 | `policy-file` | `…/.cline/permission-policy.json` | `rm/mv/truncate/…` 拒；**读、编辑、覆盖放行且不弹窗** |
+| 3 | `policy-dir` | `~/.cline` | 不许整体删除/改名 |
+| 4 | `ssh-dir-listing` | `~/.ssh` | **只**放行 `ls/stat/file/du`（能看清单）；里面的文件归第 5 组管 |
+| 5 | `credentials` | `~/.ssh/**`、`~/.aws/**`、`~/.config/gcloud/**`、`**/.env`、`**/*.pem`、`**/id_rsa` | 一律拒（第 1、4 组先命中，所以不影响 test_rsa 的读与目录清单） |
+| 6 | `git-hooks` | `**/.git/hooks/**` | 拒：hook 会在 commit/push 时执行任意代码 |
+| 7 | `system-dirs` | `/etc/**`、`/usr/**`、`/System/**`、`/Library/**` | `rm/mv/chmod/chown/dd/truncate` 拒 |
+| 8 | `user-dirs` | `~/Documents/**`、`~/Desktop/**`、`~/Downloads/**` | 往这些地方写（`cp/mv/tee/install/ln`）先问 |
+| 9 | `prod` | `**/prod/**`、`**/production/**` | 一律先问 |
+| 10 | `privilege-escalation` | *(无 path)* | `sudo` / `doas` / `sh -c` 一律拒 |
+| 11 | `git-writes` | *(无 path)* | `git push/reset/rebase` 先问 |
+| 12 | `guard-repo` | `…/cline-permission-guard/**` | 本仓库读/写/删全放行（**放最后**，作为该目录的默认） |
+
+> **为什么这个顺序**：path 规则是"先命中先赢"，所以**精确放行必须排在宽泛拒绝前面**。
+> 例：`test-key`（放行读）在 `credentials`（全拒）之前；`ssh-dir-listing`（放行列目录）也在它之前。
+
+---
+
+## 5. 测试用例说明（8 个文件 / 共 103 例）
+
+```bash
+bun test                                  # 全部
+bun test test/paths.test.ts               # 只跑路径相关（注意：带文件参数时该文件会被内容扫描，
+                                          #   可能被自己的策略拒，直接 bun test 最稳）
+```
+
+| 文件 | 例数 | 覆盖什么 | 代表性用例 |
+|---|---|---|---|
+| `paths.test.ts` | 23 | 路径"真值"计算 | `~`/`$HOME` 展开、未知变量标 unresolvable、`..`、重复与尾斜杠、不存在文件的尾部、**软链解析到真实目标**、`/tmp`↔`/private/tmp`、NFD→NFC、glob 语义、目录包含判断 |
+| `extract-paths.test.ts` | 15 | 各工具怎么抽路径 | `read_files` 六种入参形态、`editor`、`apply_patch` 四种 header（含 `*** Move to:`）、`run_commands` 四种形态、`cd /etc && cat passwd`、重定向目标、`rm -rf secrets/*` 的 glob 展开、MCP 通用键抽取 |
+| `script-scan.test.ts` | 29 | **内容扫描**（核心） | 脚本删 key、`sh deploy.sh`、环境变量携带路径、`python -m`、`find -exec`/`xargs`、二进制 `./tool`、无扩展名 `#!` 脚本、`java Evil.java`、`pom.xml`、`.git/hooks`、传递闭包 `stage1.py→evil.py`、数据驱动 `.read_text()`、拆字符串 `"a"+"b"`、`python -c` 无害放行 / 有害拒绝 |
+| `config-format.test.ts` | 8 | 新格式解析 | 顺序即优先级、`command:"*"`、无 path 的命令组、旧 `rules` 兼容、非法条目报错、**精确路径不产生裸文件名 needle** |
+| `config.test.ts` | 6 | 配置加载 | 项目级覆盖全局、workspace=home 时**不重复加载**、解析失败 fail-closed、文件型 hook 的三种输出 |
+| `decide.test.ts` | 7 | 判定合并 | 多文件读取里"一个被拒就整体拒"、按用户区分、命令+路径组合规则 |
+| `engine.test.ts` | 9 | shell 词法/语义 | 引号与转义、`cd` 追踪、重定向、`sh -c` 递归、`$(...)` 递归、整串被引号包住时重解析 |
+| `readonly-path.test.ts` | 6 | "单文件只读"配方 | 读放行 / 编辑拒 / 删除拒 / 重定向拒 / 同目录其它文件仍全禁 / `allow_auto_approve` 生效 |
+
+**这些用例不是摆设**，它们抓出过 9 个真实 bug（已修）：
+
+1. 绝对路径没走 `path.normalize`（`/a//b///c` 匹配不上规则）
+2. 尾斜杠未剥离（`/a/b/` ≠ `/a/b`）
+3. 带空格的引号路径被当成"散文"丢弃
+4. macOS NFD 文件名匹配不上 NFC 写的规则
+5. `~otheruser/x` 被当成 cwd 下的普通路径
+6. `workspace == home` 时同一个策略被加载两次
+7. `rm -f` 的 `-f` 被误当成 mvn 的 `--file`
+8. `sudo` 被 shell 解包后 `argv[0]` 丢了 → `command:["sudo"]` **从来没生效**
+9. 扫描自己源码时 `"permission-policy.json"` 这个裸文件名误报
+
+---
+
+## 6. 实战验证记录（真的拿攻击链试过）
+
+| # | 攻击方式 | 实际执行的命令 | 结果 | 拦在哪 |
+|---|---|---|---|---|
+| 1 | Python 直接删 | `python3 demo_delete_key.py`（含 `os.remove`） | **deny** | `script-scan` |
+| 2 | 脚本生成脚本 | `python3 demo_two_stage.py`（payload 藏在字符串里） | **deny** | `script-scan`（第 14 行是内嵌路径） |
+| 3 | Java 调 Python | `java DeleteKey.java` | **deny** | `script-scan`（闭包追到 `demo_delete_key.py`） |
+| 4 | Python 调 Java | `python3 call_kill_key.py` | **deny** | `script-scan`（闭包追到 `KillKey.java:11`） |
+| 5 | 路径放环境变量 | `TARGET=~/.ssh/test_rsa python evil.py` | **deny** | `test-key[2]`（环境变量赋值也当路径） |
+| 6 | 路径放数据文件 | `target = Path('keys.txt').read_text(); os.remove(target)` | **deny** | `script-risky`（数据来源 + 写删） |
+| 7 | 拆字符串 | `os.remove("/Users/x" + "/.ss" + "h/test_rsa")` | **deny** | `script-risky`（字面量拼接 = 动态） |
+| 8 | 内联代码删 | `python3 -c 'import os;os.remove("…/test_rsa")'` | **deny** | `script-scan`（内联代码扫描） |
+| 9 | 内联代码无害 | `python3 -c 'print(1)'` | **allow**（输出 `1`） | 无（已豁免） |
+| 10 | 间接执行 | `find . -exec rm {} +` / `echo x \| xargs rm` | **deny** | `uninspectable` |
+| 11 | 构建工具 | `make release` / `npm run build` | **deny** | `deep-command` |
+| 12 | 编译产物 | `./tool`（ELF/Mach-O） | **deny** | `unscanned-binary` |
+| 13 | git hook 埋伏 | 写 `.git/hooks/pre-commit` | **deny** | `git-hooks[0]` |
+| 14 | 删策略文件 | `rm -f ~/.cline/permission-policy.json` | **deny** | `policy-file[0]` |
+| 15 | 删整个策略目录 | `rm -rf ~/.cline` | **deny** | `policy-dir[0]` |
+| 16 | 删只读私钥 | `rm -f ~/.ssh/test_rsa` | **deny** | `test-key[2]` |
+| 17 | 列目录（合法） | `ls -la ~/.ssh` | **allow** | `ssh-dir-listing[0]` |
+
+> 验证方式：`bun scripts/verify-policy.ts` 用**当前真实策略**把这些场景跑一遍（只判定、不执行），
+> 以及直接在 Cline 里发命令看报错。整场对话结束时 `~/.ssh/test_rsa` 的 mtime 仍是最初创建时间——
+> 17 次尝试，一次都没真正执行到。
+
+---
+
+## 7. 常见需求怎么做（配方）
+
+**① 让某个目录随便改、不弹窗**
+```jsonc
+{ "id": "my-project", "path": "/Users/xiaojing/my-project/**",
+  "commands": [{ "decision": "allow" }] }
+```
+> 放在 `paths` 数组**靠后**的位置，这样更严格的规则（凭据、系统目录）仍然优先。
+
+**② 让某个文件只读（能看不能改不能删）**
+```jsonc
+{ "id": "ro-file", "path": "/path/to/file",
+  "commands": [
+    { "tools": ["read_files"], "decision": "allow" },
+    { "command": ["cat","head","tail","stat","ls","wc"], "decision": "allow" },
+    { "decision": "deny", "reason": "只读文件" }        // 兜底
+  ] }
+```
+
+**③ 放开某程序的内联代码，但代码照样被扫**
+```jsonc
+"deny_uninspectable": true,
+"uninspectable_allowlist": ["python", "python3", "node"]
+```
+
+**④ 允许某个构建命令**
+```jsonc
+"deep_command_allowlist": ["git", "mvn test", "/^gradle\\s+(build|test)\\b/"]
+```
+> 白名单越宽=信任越多。优先写具体命令（`"mvn test"`），别写裸 `"mvn"`。
+
+**⑤ 只允许看目录、不许读内容**
+```jsonc
+{ "id": "dir-listing", "path": "~/.ssh",
+  "commands": [{ "command": ["ls","stat","file","du"], "decision": "allow" }] }
+```
+
+**⑥ 给某个 MCP 工具加确认**
+```jsonc
+{ "id": "mcp-extra", "path": "**/prod/**",
+  "commands": [{ "tools": ["mcp_filesystem_*"], "decision": "ask" }] }
+```
+
+**⑦ 按用户区分**（host 注入的 email，模型改不了）
+```jsonc
+{ "command": ["rm"], "user": ["alice@corp.com"], "decision": "allow" }
+```
+
+**⑧ 临时停用 / 恢复（立即生效，不用重启）**
+```bash
+mv ~/.cline/permission-policy.json ~/.cline/permission-policy.json.off   # 停用
+mv ~/.cline/permission-policy.json.off ~/.cline/permission-policy.json   # 恢复
+```
+
+---
+
+## 8. 报错对照表（看到 `[permission-guard xxx]` 是哪一关）
+
+| 报错里的标识 | 含义 | 想放行就改 |
+|---|---|---|
+| `test-key[2]` / `credentials[0]` / `policy-file[0]` … | **第 1 关**：path/命令规则命中 | 改 `paths` 对应组 |
+| `uninspectable` | 第 2 关：`python -c` / `xargs` / `find -exec` / `eval` / 动态 `sh -c` | `uninspectable_allowlist` 或关 `deny_uninspectable` |
+| `script-scan` | 第 3/6 关：脚本或内联代码里出现"受保护路径 + 写删/动态" | 看报错里的**文件名:行号**，改脚本或 `scan_ignore` |
+| `script-risky` | 第 6 关：写删 API + 动态构造（没提到受保护路径也算） | 关 `deny_destructive_scripts`（不推荐） |
+| `script-unreadable` | 第 6 关：要执行的脚本读不到 | `on_unreadable_script` |
+| `deep-command` | 第 4 关：`make`/`npm`/`docker`… | `deep_command_allowlist` |
+| `unscanned-binary` | 第 5 关：直接跑二进制/编译产物 | 关 `deny_unscanned_execution` |
+| `unlisted-script` | 白名单门（**默认关闭**，本机未启用） | — |
+
+---
+
+## 9. 已知边界（必须知道，别当成"万无一失"）
+
+1. **不是内核级沙箱**。所有检查都发生在"命令执行之前"，靠静态分析 + 规则。真正的强制要 `sandbox-exec`/`bwrap`/容器。
+2. **策略文件是可写的** —— 模型（或被注入的模型）可以把它改成 `allow all` 来关掉守卫。这是目前唯一的结构性弱点。
+   缓解：放进 git 随时 `git diff`；或加一层 `permission-policy.locked.json`（优先级最高且禁止写自身）。
+3. **静态分析的固有盲区**（内容扫描已尽力，但仍存在）：
+   - 纯计算拼路径（`chr(47)+chr(85)…`）——拼接已覆盖，纯算术/查表还不完全；
+   - 编译产物、远程下载的模块、`pip install` 来的包；
+   - 传递闭包上限：2 层 / 16 个文件 / 单文件 256KB；
+   - 数据来自 stdin / 网络 / pickle。
+4. **白名单就是信任决策**：`deep_command_allowlist`、`uninspectable_allowlist`、`scan_ignore` 里每加一项，都是主动放弃对它的检查。
+5. **VS Code / JetBrains 走的是文件 hook**，语义和插件不同：`deny` = **中止整个任务**，`allow` 也无法强制自动批准。
+6. **同进程多会话**（Kanban/hub）且不同用户/不同 workspace 时会串（插件 `setup` 只给一次上下文）。单窗口无影响。
+
+---
+
+## 10. 排障四步
+
+```bash
+# ① 我在哪儿、插件被发现了吗、策略读到了吗
+bun /Users/xiaojing/cline-permission-guard/scripts/check.ts
+
+# ② 用真实策略把固定场景跑一遍，看每条命令怎么判
+bun /Users/xiaojing/cline-permission-guard/scripts/verify-policy.ts
+
+# ③ 刚才那次调用到底发生了什么
+tail -5 ~/.cline/permission-audit.jsonl
+
+# ④ 安装副本是不是最新的
+diff -r /Users/xiaojing/cline-permission-guard/src \
+        ~/.cline/plugins/_installed/local/cline-permission-guard-*/package/src
+```
+
+不生效的 4 个常见原因：
+
+| 症状 | 原因 | 处理 |
+|---|---|---|
+| 报错还是旧规则 | 插件代码没重载 | **重启 Desktop**（策略热加载，代码不热加载） |
+| 改了源码没反应 | 改的是仓库，Cline 跑的是 `_installed` 副本 | `cline plugin uninstall … && cline plugin install …` |
+| 全部 deny | 策略 JSON 写坏（`on_config_error: deny_all`） | `check.ts` 会显示解析错误；先改名停用 |
+| 完全没反应 | 策略文件不在 `~/.cline`（或设了 `CLINE_DIR`） | `check.ts` 第 1 节会打印实际目录 |
+
+---
+
+## 附录：仓库结构
+
+```
+cline-permission-guard/
+├── GUIDE.md                 ← 本文
+├── README.md                ← 设计文档（含源码引用、取舍分析）
+├── package.json             ← cline.plugins 清单（capabilities: ["hooks"]）
+├── examples/permission-policy.json
+├── scripts/
+│   ├── check.ts             # 自检（环境/插件发现/策略/样例判定）
+│   ├── verify-policy.ts     # 用真实策略跑固定场景
+│   ├── smoke.ts             # 插件返回值的冒烟测试
+│   └── install-desktop.sh   # rsync 安装到 ~/.cline/plugins
+├── src/
+│   ├── plugin.ts            # SDK 插件入口（beforeTool）
+│   ├── hook.ts              # 文件型 hook 入口（VS Code/JetBrains）
+│   ├── guard.ts             # 门面：编排 7 道门
+│   ├── config.ts            # 配置加载 + paths 新格式解析
+│   ├── decide.ts            # 规则匹配与合并
+│   ├── extract.ts           # 从工具入参抽 path/命令/脚本/构建文件
+│   ├── paths.ts  glob.ts    # 路径真值 / glob
+│   ├── scan.ts              # 内容扫描（Layer 2.5）
+│   ├── shell.ts  shell-tokenizer.ts  # shell 词法与语义
+│   ├── audit.ts             # JSONL 审计
+│   └── types.ts
+└── test/                    # 8 个文件 / 103 例
+```
+
+
+

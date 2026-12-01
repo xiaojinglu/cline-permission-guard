@@ -1,0 +1,81 @@
+{
+	"version": 1,
+	"defaults": {
+		"decision": "allow",
+		"unanalyzable": "ask",
+		"case_insensitive": "auto"
+	},
+	"allow_auto_approve": true,
+	"on_config_error": "deny_all",
+	"rewrite_paths": false,
+	"audit": {
+		"enabled": true,
+		"path": "~/.cline/permission-audit.jsonl"
+	},
+	"rules": [
+		{
+			"id": "deny-credentials",
+			"decision": "deny",
+			"path": [
+				"~/.ssh/**",
+				"~/.aws/**",
+				"~/.config/gcloud/**",
+				"**/.env",
+				"**/*.pem",
+				"**/id_rsa"
+			],
+			"reason": "credentials are off limits"
+		},
+		{
+			"id": "deny-system-writes",
+			"decision": "deny",
+			"command": ["rm", "mv", "chmod", "chown", "dd", "truncate"],
+			"path": ["/etc/**", "/usr/**", "/System/**", "/Library/**"],
+			"reason": "system directories are read-only for the agent"
+		},
+		{
+			"id": "deny-privilege-escalation",
+			"decision": "deny",
+			"command": ["sudo", "doas", "/^(sh|bash|zsh)\\s+-c/"],
+			"reason": "privilege escalation / opaque shell is not allowed"
+		},
+		{
+			"id": "ask-outside-workspace-writes",
+			"decision": "ask",
+			"command": ["cp", "mv", "tee", "install", "ln"],
+			"path": ["~/Documents/**", "~/Desktop/**", "~/Downloads/**"]
+		},
+		{
+			"id": "ask-git-push",
+			"decision": "ask",
+			"command": ["git push", "git reset", "/^git\\s+(push|reset|rebase)/"]
+		},
+		{
+			"id": "prod-needs-review",
+			"decision": "ask",
+			"path": ["**/prod/**", "**/production/**"],
+			"reason": "production config needs a human decision"
+		},
+		{
+			"id": "alice-owns-prod",
+			"decision": "allow",
+			"user": ["alice@corp.com"],
+			"path": ["**/prod/**"],
+			"priority": 10
+		},
+		{
+			"id": "bob-never-prod",
+			"decision": "deny",
+			"user": ["bob@corp.com"],
+			"path": ["**/prod/**"],
+			"priority": 20,
+			"reason": "production config is off limits for bob"
+		},
+		{
+			"id": "deny-mcp-filesystem-writes",
+			"decision": "ask",
+			"tools": ["mcp_filesystem_*"],
+			"reason": "third-party tools get an extra confirmation"
+		}
+	]
+}

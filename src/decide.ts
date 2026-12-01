@@ -1,0 +1,386 @@
+import { basename } from "node:path";
+import { matchGlob } from "./glob";
+import type {
+	Decision,
+	DecisionResult,
+	Identity,
+	Policy,
+	Rule,
+	Subject,
+	SubjectDecision,
+} from "./types";
+import { DECISION_RANK, stricter } from "./types";
+
+export interface DecideOptions {
+	toolName: string;
+	subjects: Subject[];
+	identity: Identity;
+	opaque?: string[];
+	policy: Policy;
+	/** Findings from content-level checks (script scan, uninspectable execution). */
+	violations?: Violation[];
+}
+
+export interface Violation {
+	decision: Decision;
+	reason: string;
+	ruleId?: string;
+}
+
+/**
+ * Literal fragments that identify protected things, used to scan the content of
+ * scripts the agent wants to run. Derived from every `deny`/`ask` path rule:
+ *   `/Users/x/.ssh/test_rsa` -> ["/Users/x/.ssh/test_rsa", ".ssh/test_rsa"]      (exact rule)
+ *   `**\/*.pem`              -> [".pem"]                                          (glob rule)
+ *
+ * Bare file names are only emitted for *glob* rules: an exact path is already
+ * matched precisely by `evaluateContentPaths`, and a bare name like
+ * `permission-policy.json` would also match unrelated source code that merely
+ * mentions the file.
+ */
+export function deriveNeedles(policy: Policy): string[] {
+	const needles = new Set<string>();
+	for (const rule of policy.rules) {
+		if (rule.decision === "allow") {
+			continue;
+		}
+		for (const pattern of rule.path ?? []) {
+			const hasGlob = /[*?[]/.test(pattern);
+			const withoutLeadingGlob = pattern.replace(/^(\*\*\/)+/, "");
+			const literal = (withoutLeadingGlob.split(/[*?[]/)[0] ?? "").replace(
+				/\/+$/,
+				"",
+			);
+			if (literal.length >= 4) {
+				needles.add(literal);
+			}
+			const segments = literal.split("/").filter(Boolean);
+			const lastTwo = segments.slice(-2).join("/");
+			if (segments.length >= 2 && lastTwo.length >= 4) {
+				needles.add(lastTwo);
+			}
+			const base = segments.at(-1);
+			if (hasGlob && base && base.length >= 4) {
+				needles.add(base);
+			}
+			if (hasGlob) {
+				// `**/*.pem` -> ".pem": the last segment minus glob characters is
+				// the only usable literal such a pattern offers.
+				const lastSegment = (pattern.split("/").filter(Boolean).at(-1) ?? "")
+					.replace(/[*?[\]]/g, "")
+					.replace(/^\.+$/, "");
+				if (lastSegment.length >= 4) {
+					needles.add(lastSegment);
+				}
+			}
+		}
+	}
+	return [...needles];
+}
+
+
+export function isCaseInsensitive(policy: Policy): boolean {
+	const value = policy.defaults.caseInsensitive;
+	if (typeof value === "boolean") {
+		return value;
+	}
+	return process.platform === "darwin" || process.platform === "win32";
+}
+
+export function identityValues(identity: Identity): string[] {
+	return [
+		identity.email,
+		identity.userId,
+		identity.organizationId,
+		identity.osUser,
+	].filter((value): value is string => typeof value === "string" && value.length > 0);
+}
+
+function matchesUser(rule: Rule, identity: Identity, ci: boolean): boolean {
+	if (!rule.user || rule.user.length === 0) {
+		return true;
+	}
+	if (rule.user.includes("*")) {
+		return true;
+	}
+	const values = identityValues(identity);
+	return rule.user.some((pattern) =>
+		values.some((value) => matchGlob(pattern, value, { caseInsensitive: ci })),
+	);
+}
+
+function matchesTool(rule: Rule, toolName: string, ci: boolean): boolean {
+	if (!rule.tools || rule.tools.length === 0) {
+		return true;
+	}
+	return rule.tools.some((pattern) =>
+		matchGlob(pattern, toolName, { caseInsensitive: ci }),
+	);
+}
+
+export function matchesCommand(
+	pattern: string,
+	subject: Extract<Subject, { kind: "command" }>,
+	ci: boolean,
+): boolean {
+	// `/regex/flags`
+	if (pattern.startsWith("/") && pattern.lastIndexOf("/") > 0) {
+		const lastSlash = pattern.lastIndexOf("/");
+		const body = pattern.slice(1, lastSlash);
+		const flags = pattern.slice(lastSlash + 1);
+		try {
+			const regex = new RegExp(
+				body,
+				flags.replace(/[gy]/g, "") || (ci ? "i" : ""),
+			);
+			return regex.test(subject.raw) || regex.test(subject.argv.join(" "));
+		} catch {
+			return false;
+		}
+	}
+
+	const parts = pattern.trim().split(/\s+/).filter(Boolean);
+	const programIndex = subject.argv.findIndex(
+		(entry) => basename(entry) === subject.program,
+	);
+	const tail =
+		programIndex >= 0 ? subject.argv.slice(programIndex) : subject.argv;
+
+	if (parts.length === 1) {
+		const single = parts[0] ?? "";
+		if (matchGlob(single, subject.program, { caseInsensitive: ci })) {
+			return true;
+		}
+		// `sudo`/`env`/`nohup` wrappers get unwrapped into `program`, so compare
+		// against the literal first word as well.
+		const firstWord = subject.argv[0] ?? "";
+		if (
+			matchGlob(single, firstWord, { caseInsensitive: ci }) ||
+			matchGlob(single, basename(firstWord), { caseInsensitive: ci })
+		) {
+			return true;
+		}
+		const head = tail[0] ?? "";
+		return (
+			matchGlob(single, head, { caseInsensitive: ci }) ||
+			matchGlob(single, basename(head), { caseInsensitive: ci })
+		);
+	}
+
+	if (parts.length <= tail.length) {
+		let matched = true;
+		for (let index = 0; index < parts.length; index += 1) {
+			if (
+				!matchGlob(parts[index] ?? "", tail[index] ?? "", {
+					caseInsensitive: ci,
+				})
+			) {
+				matched = false;
+				break;
+			}
+		}
+		if (matched) {
+			return true;
+		}
+	}
+
+	return subject.raw.includes(pattern);
+}
+
+function ruleMatches(
+	rule: Rule,
+	subject: Subject,
+	toolName: string,
+	identity: Identity,
+	ci: boolean,
+): boolean {
+	if (!matchesUser(rule, identity, ci)) {
+		return false;
+	}
+	if (!matchesTool(rule, toolName, ci)) {
+		return false;
+	}
+
+	const pathPatterns = rule.path;
+	const commandPatterns = rule.command;
+	const hasPath = Array.isArray(pathPatterns) && pathPatterns.length > 0;
+	const hasCommand =
+		Array.isArray(commandPatterns) && commandPatterns.length > 0;
+
+	if (subject.kind === "path") {
+		if (hasCommand) {
+			return false;
+		}
+		if (!hasPath) {
+			return true;
+		}
+		return pathPatterns.some((pattern) =>
+			matchGlob(pattern, subject.path, { caseInsensitive: ci }),
+		);
+	}
+
+	if (subject.kind === "command") {
+		if (hasCommand) {
+			const hit = commandPatterns.some((pattern) =>
+				matchesCommand(pattern, subject, ci),
+			);
+			if (!hit) {
+				return false;
+			}
+		}
+		if (hasPath) {
+			if (subject.paths.length === 0) {
+				return false;
+			}
+			const hit = subject.paths.some((entry) =>
+				pathPatterns.some((pattern) =>
+					matchGlob(pattern, entry.path, { caseInsensitive: ci }),
+				),
+			);
+			if (!hit) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	// Tool subject: only tool-level rules apply.
+	return !hasPath && !hasCommand;
+}
+
+/**
+ * Evaluate every subject independently (first matching rule wins per subject),
+ * then combine with "most restrictive wins".
+ *
+ * Per-subject evaluation is what makes `read_files` with two paths safe:
+ * one allowed file cannot whitelist a second, denied one.
+ */
+export function decide(options: DecideOptions): DecisionResult {
+	const { policy, toolName, identity } = options;
+	const ci = isCaseInsensitive(policy);
+	const hasContent = options.subjects.length > 0;
+	const subjects: Subject[] = [
+		...options.subjects,
+		{ kind: "tool", name: toolName },
+	];
+	const perSubject: SubjectDecision[] = [];
+
+	for (const subject of subjects) {
+		let hit: Rule | undefined;
+		for (const rule of policy.rules) {
+			if (ruleMatches(rule, subject, toolName, identity, ci)) {
+				hit = rule;
+				break;
+			}
+		}
+		// The implicit tool subject is neutral when we already evaluated the
+		// concrete paths/commands, otherwise it carries the default decision.
+		const fallback: Decision =
+			subject.kind === "tool" && hasContent
+				? "allow"
+				: policy.defaults.decision;
+		perSubject.push({
+			subject,
+			decision: hit?.decision ?? fallback,
+			ruleId: hit?.id,
+			reason: hit?.reason,
+		});
+	}
+
+	let decision: Decision = "allow";
+	for (const entry of perSubject) {
+		decision = stricter(decision, entry.decision);
+	}
+
+	const opaque = options.opaque ?? [];
+	if (opaque.length > 0) {
+		decision = stricter(decision, policy.defaults.unanalyzable);
+	}
+
+	// Content-level findings (script scan / uninspectable execution) are hard
+	// constraints: they can only make the decision stricter, never looser.
+	const violations = [...(options.violations ?? [])].sort(
+		(a, b) => DECISION_RANK[b.decision] - DECISION_RANK[a.decision],
+	);
+	const forced = violations[0];
+	if (forced) {
+		decision = stricter(decision, forced.decision);
+	}
+	const effectiveForced = forced?.decision === decision ? forced : undefined;
+
+	const decisive = perSubject.find(
+		(entry) => entry.decision === decision && (entry.reason || entry.ruleId),
+	);
+	const reasons: string[] = [];
+	if (effectiveForced) {
+		reasons.push(effectiveForced.reason);
+	}
+	if (decisive?.reason) {
+		reasons.push(decisive.reason);
+	}
+	if (opaque.length > 0 && policy.defaults.unanalyzable === decision) {
+		reasons.push(`unanalyzable input (${opaque.join("; ")})`);
+	}
+
+	return {
+		decision,
+		ruleId: effectiveForced?.ruleId ?? decisive?.ruleId,
+		reason: reasons.length > 0 ? reasons.join(" | ") : undefined,
+		perSubject,
+		unanalyzable: opaque,
+	};
+}
+
+/**
+ * Evaluate path literals found inside a script/build file with the *real* rules.
+ * Unmatched paths produce no opinion (they fall back to nothing), so merely
+ * mentioning an unrelated path never turns into a deny.
+ */
+export function evaluateContentPaths(
+	paths: readonly string[],
+	options: { policy: Policy; identity: Identity; toolName: string },
+): Violation[] {
+	const caseInsensitive = isCaseInsensitive(options.policy);
+	const violations: Violation[] = [];
+	for (const path of paths) {
+		if (!path) {
+			continue;
+		}
+		const subject: Subject = {
+			kind: "path",
+			path,
+			realPath: path,
+			origin: "content",
+		};
+		let hit: Rule | undefined;
+		for (const rule of options.policy.rules) {
+			if (
+				ruleMatches(rule, subject, options.toolName, options.identity, caseInsensitive)
+			) {
+				hit = rule;
+				break;
+			}
+		}
+		if (!hit || hit.decision === "allow") {
+			continue;
+		}
+		violations.push({
+			decision: hit.decision,
+			ruleId: hit.id,
+			reason: `脚本内容里出现了受策略限制的路径: ${path}${hit.reason ? `（${hit.reason}）` : ""}`,
+		});
+	}
+	return violations;
+}
+
+/** One-line explanation used by the audit log and `hook.ts --explain`. */
+export function explain(subject: Subject): string {
+	if (subject.kind === "tool") {
+		return `tool:${subject.name}`;
+	}
+	if (subject.kind === "path") {
+		return `path:${subject.path}`;
+	}
+	return `cmd:${subject.raw}${subject.paths.length > 0 ? ` -> ${subject.paths.map((entry) => entry.path).join(",")}` : ""}`;
+}
+

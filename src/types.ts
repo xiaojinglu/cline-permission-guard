@@ -1,0 +1,142 @@
+/**
+ * Shared types for the permission guard policy engine.
+ *
+ * The engine is deliberately dependency-free so the same code can run:
+ *   - inside a Cline SDK plugin (CLI / Kanban / SDK apps) via `beforeTool`
+ *   - inside a file-based PreToolUse hook (VS Code / JetBrains) via a subprocess
+ */
+
+export type Decision = "allow" | "ask" | "deny";
+
+export const DECISION_RANK: Record<Decision, number> = {
+	allow: 0,
+	ask: 1,
+	deny: 2,
+};
+
+/** Most restrictive decision wins. */
+export function stricter(a: Decision, b: Decision): Decision {
+	return DECISION_RANK[a] >= DECISION_RANK[b] ? a : b;
+}
+
+export interface Rule {
+	/** Stable id, surfaced in the audit log and in the reason text shown to the model. */
+	id?: string;
+	decision: Decision;
+	/** Glob patterns matched against every identity we know about (email / userId / os user). */
+	user?: string[];
+	/** Absolute glob patterns matched against canonical absolute paths. */
+	path?: string[];
+	/**
+	 * Command matchers. Supported forms:
+	 *   "git status"        -> argv prefix match (also matches the raw string prefix)
+	 *   "git"               -> program (basename) match
+	 *   "/^git (push|pull)/" -> regex on the raw command string
+	 */
+	command?: string[];
+	/** Tool-name globs (`read_files`, `editor`, `run_commands`, `mcp_*`, `*`). */
+	tools?: string[];
+	/** Higher wins. Ties are broken by source (project config beats global) then by order. */
+	priority?: number;
+	/** Human readable reason, shown to the model when the rule denies. */
+	reason?: string;
+	/** Extra note for humans (audit log only). */
+	description?: string;
+}
+
+export interface PolicyDefaults {
+	/** Decision applied to a subject no rule matched. */
+	decision: Decision;
+	/**
+	 * Decision applied when the input cannot be analysed safely
+	 * (shell code strings, `find -exec`, dynamic paths...).
+	 */
+	unanalyzable: Decision;
+	/** Treat paths case-insensitively. `auto` = true on macOS/Windows. */
+	caseInsensitive?: boolean | "auto";
+}
+
+export interface AuditConfig {
+	enabled?: boolean;
+	/** File path; `~` is expanded. Default `~/.cline/permission-audit.jsonl`. */
+	path?: string;
+	/** Truncate long commands/paths in the log. Default 2000. */
+	maxFieldLength?: number;
+}
+
+export interface Policy {
+	version: number;
+	defaults: PolicyDefaults;
+	rules: Rule[];
+	audit: AuditConfig;
+	/** Whether an `allow` decision also auto-approves the tool call. Default true (CLI default is auto-approve). */
+	allowAutoApprove: boolean;
+	/**
+	 * What to do when a config file fails to parse/validate.
+	 * `deny_all` (default) fails closed; `defaults` degrades to `defaults.decision`.
+	 */
+	onConfigError: "deny_all" | "defaults";
+	/** Rewrite file-tool inputs to the canonicalised absolute path. Default false. */
+	rewritePaths: boolean;
+	/** Read the content of scripts about to be executed and look for protected paths. Default true. */
+	scanScripts: boolean;
+	/** Decision when a script that will be executed cannot be read (fail-closed by default). */
+	onUnreadableScript: Decision;
+	/** Deny constructs that cannot be analysed at all (`python -c`, `xargs`, `find -exec`, dynamic `sh -c`). */
+	denyUninspectable: boolean;
+	/** Programs exempt from `denyUninspectable` (`["python", "python3"]`); their inline code is still scanned. */
+	uninspectableAllowlist: string[];
+	/** Deny "deep" commands whose real payload lives elsewhere (`make`, `npm run`, `docker`, binaries). */
+	denyDeepCommands: boolean;
+	/** Deny any executed script that contains a destructive API plus dynamic path building (no needle needed). */
+	denyDestructiveScripts: boolean;
+	/** Deny direct execution of files that are not readable text (compiled binaries, build artefacts). */
+	denyUnscannedExecution: boolean;
+	/** When `denyDeepCommands` is on, these command matchers stay allowed (`["git status", "git diff"]`). */
+	deepCommandAllowlist: string[];
+	/** Path globs whose scripts are not content-scanned (trusted/vendored code, this repo). */
+	scanIgnore: string[];
+	/** Deny executing any script that is not matched by `scriptAllowlist`. */
+	denyUnlistedScripts: boolean;
+	/** Script globs that are allowed to run at all (only used when `denyUnlistedScripts`). */
+	scriptAllowlist: string[];
+	sources: string[];
+	errors: string[];
+}
+
+export interface Identity {
+	email?: string;
+	userId?: string;
+	organizationId?: string;
+	/** OS account that runs the agent. Not spoofable by the model, but shared by everyone on this account. */
+	osUser?: string;
+}
+
+/** A unit of authority the policy is evaluated against. */
+export type Subject =
+	| { kind: "path"; path: string; realPath: string; origin: string }
+	| {
+			kind: "command";
+			raw: string;
+			program: string;
+			argv: string[];
+			cwd: string;
+			paths: Array<{ path: string; realPath: string; origin: string }>;
+			deep: boolean;
+	  }
+	| { kind: "tool"; name: string };
+
+export interface SubjectDecision {
+	subject: Subject;
+	decision: Decision;
+	ruleId?: string;
+	reason?: string;
+}
+
+export interface DecisionResult {
+	decision: Decision;
+	ruleId?: string;
+	reason?: string;
+	perSubject: SubjectDecision[];
+	unanalyzable: string[];
+}

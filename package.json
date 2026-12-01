@@ -1,0 +1,27 @@
+{
+	"name": "cline-permission-guard",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"description": "Path + command + user based permission control for Cline (allow/ask/deny)",
+	"cline": {
+		"plugins": [
+			{
+				"paths": ["./src/plugin.ts"],
+				"capabilities": ["hooks"]
+			}
+		]
+	},
+	"scripts": {
+		"test": "bun test",
+		"check": "bun build ./src/plugin.ts ./src/hook.ts --target=node --outdir /tmp/cpg-build"
+	},
+	"peerDependencies": {
+		"@cline/core": "*"
+	},
+	"peerDependenciesMeta": {
+		"@cline/core": {
+			"optional": true
+		}
+	}
+}
