@@ -2,14 +2,14 @@
 
 <p>
   <a href="./LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-blue"></a>
-  <img alt="tests" src="https://img.shields.io/badge/tests-108%20passing-brightgreen">
+  <img alt="tests" src="https://img.shields.io/badge/tests-109%20passing-brightgreen">
   <img alt="dependencies" src="https://img.shields.io/badge/dependencies-0-success">
   <img alt="runtime" src="https://img.shields.io/badge/runtime-Bun%20%7C%20Node-black">
 </p>
 
 基于 **path + command + user → allow / ask / deny** 的 Cline 权限管控插件。
 
-> 📖 **想先看"怎么用、怎么配"→ [GUIDE.md](./GUIDE.md) / 网页版 [GUIDE.html](./GUIDE.html)**（通俗手册：7 道门、全部配置项、108 个测试用例、18 条实战拦截记录、配方、排障）。
+> 📖 **想先看"怎么用、怎么配"→ [GUIDE.md](./GUIDE.md) / 网页版 [GUIDE.html](./GUIDE.html)**（通俗手册：7 道门、全部配置项、109 个测试用例、18 条实战拦截记录、配方、排障）。
 > 网页版由 `bun scripts/build-doc.ts` 从 `GUIDE.md` 生成（单文件、内嵌样式、自动目录），改完 md 重新跑一次即可。
 > 本文（README）偏设计与实现细节：源码引用、取舍分析、Layer 1/2/3 分层、已知绕过。
 > 🔐 安全模型与漏洞报告 → [SECURITY.md](./SECURITY.md)（含"它不是沙箱"的边界说明）。

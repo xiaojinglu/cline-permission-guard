@@ -180,7 +180,7 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 
 ---
 
-## 5. 测试用例说明（8 个文件 / 共 108 例）
+## 5. 测试用例说明（8 个文件 / 共 109 例）
 
 ```bash
 bun test                                  # 全部
@@ -192,7 +192,7 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 |---|---|---|---|
 | `paths.test.ts` | 23 | 路径"真值"计算 | `~`/`$HOME` 展开、未知变量标 unresolvable、`..`、重复与尾斜杠、不存在文件的尾部、**软链解析到真实目标**、`/tmp`↔`/private/tmp`、NFD→NFC、glob 语义、目录包含判断 |
 | `extract-paths.test.ts` | 15 | 各工具怎么抽路径 | `read_files` 六种入参形态、`editor`、`apply_patch` 四种 header（含 `*** Move to:`）、`run_commands` 四种形态、`cd /etc && cat passwd`、重定向目标、`rm -rf secrets/*` 的 glob 展开、MCP 通用键抽取 |
-| `script-scan.test.ts` | 34 | **内容扫描**（核心） | 脚本删 key、`sh deploy.sh`、环境变量携带路径、`python -m`、`find -exec`/`xargs`、二进制 `./tool`、无扩展名 `#!` 脚本、`java Evil.java`、`pom.xml`、`.git/hooks`、传递闭包 `stage1.py→evil.py`、数据驱动 `.read_text()`、拆字符串 `"a"+"b"`、heredoc/herestring、`python -c` 无害放行 / 有害拒绝 |
+| `script-scan.test.ts` | 35 | **内容扫描**（核心） | 脚本删 key、`sh deploy.sh`、环境变量携带路径、`python -m`、`find -exec`/`xargs`、二进制 `./tool`、无扩展名 `#!` 脚本、`java Evil.java`、`pom.xml`、`.git/hooks`、传递闭包 `stage1.py→evil.py`、数据驱动 `.read_text()`、拆字符串 `"a"+"b"`、heredoc/herestring、任意扩展名脚本（`python payload.txt`）、`python -c` 无害放行 / 有害拒绝 |
 | `config-format.test.ts` | 8 | 新格式解析 | 顺序即优先级、`command:"*"`、无 path 的命令组、旧 `rules` 兼容、非法条目报错、**精确路径不产生裸文件名 needle** |
 | `config.test.ts` | 6 | 配置加载 | 项目级覆盖全局、workspace=home 时**不重复加载**、解析失败 fail-closed、文件型 hook 的三种输出 |
 | `decide.test.ts` | 7 | 判定合并 | 多文件读取里"一个被拒就整体拒"、按用户区分、命令+路径组合规则 |
@@ -383,7 +383,7 @@ cline-permission-guard/
 │   ├── shell.ts  shell-tokenizer.ts  # shell 词法与语义
 │   ├── audit.ts             # JSONL 审计
 │   └── types.ts
-└── test/                    # 8 个文件 / 108 例
+└── test/                    # 8 个文件 / 109 例
 ```
 
 

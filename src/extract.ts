@@ -286,7 +286,10 @@ function scriptsForCommand(
 		if (!resolved.resolvable) {
 			continue;
 		}
-		if (looksLikeScript(resolved.realPath) || isShell) {
+		// An interpreter runs whatever file you give it, whatever the extension is:
+		// `python payload.txt` / `node x.dat` must be scanned too.
+		const exists = resolved.realPath ? existsSync(resolved.realPath) : false;
+		if (looksLikeScript(resolved.realPath) || isShell || exists) {
 			scripts.push(resolved.realPath);
 		}
 		if (scripts.length >= 8) {

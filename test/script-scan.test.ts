@@ -450,6 +450,19 @@ describe("content path monitoring", () => {
 		expect(scan.findings).toEqual([]);
 	});
 
+	test("an interpreter running a non-.py file is still scanned", () => {
+		// `python payload.txt` runs it; extension-based detection would miss it.
+		writeFileSync(
+			join(workspace, "payload.txt"),
+			["import os", `os.remove("${KEY}")`].join("\n"),
+			"utf8",
+		);
+		writePolicy();
+		const result = run("python payload.txt");
+		expect(result.decision).toBe("deny");
+		expect(result.ruleId).toBe("script-scan");
+	});
+
 	test("splitting a path literal is treated as dynamic", () => {
 		writeFileSync(
 			join(workspace, "split.py"),
