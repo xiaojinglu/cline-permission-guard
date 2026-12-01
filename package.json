@@ -4,6 +4,7 @@
 	"private": true,
 	"type": "module",
 	"description": "Path + command + user based permission control for Cline (allow/ask/deny)",
+	"license": "MIT",
 	"cline": {
 		"plugins": [
 			{

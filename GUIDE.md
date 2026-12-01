@@ -29,10 +29,10 @@
 
 ```bash
 # ① 安装（装到 ~/.cline/plugins，Desktop/CLI 共用）
-cline plugin install /Users/xiaojing/cline-permission-guard
+cline plugin install ~/cline-permission-guard
 
 # ② 写策略（全局，CLI 与 Desktop 都读这一份）
-cp /Users/xiaojing/cline-permission-guard/examples/permission-policy.json ~/.cline/permission-policy.json
+cp ~/cline-permission-guard/examples/permission-policy.json ~/.cline/permission-policy.json
 
 # ③ 重启 Cline Desktop（插件代码只在启动时加载；策略改动是热生效的）
 ```
@@ -72,7 +72,7 @@ tail -f ~/.cline/permission-audit.jsonl   # 审计：每次判定一条 JSON
 |---|---|---|---|
 | 1 | **path/命令规则**（`paths`） | 你配置 | 私钥、系统目录、策略文件、git hooks… |
 | 2 | **无法静态分析**（`deny_uninspectable`） | 开关 | `python -c`、`xargs`、`find -exec`、`eval`、动态 `sh -c` |
-| 3 | **内联代码扫描** | `scan_scripts` | 第 2 门豁免的 `-c/-e` 代码文本，照样扫 |
+| 3 | **内联代码扫描** | `scan_scripts` | 第 2 门豁免的 `-c/-e` 代码，以及 `<<EOF … EOF` / `<<< "…"` 这些"喂给解释器 stdin"的文本，照样扫 |
 | 4 | **deep 命令**（`deny_deep_commands`） | 开关 + 白名单 | `make`、`npm run`、`docker`、`git push`… |
 | 5 | **执行体识别** | `deny_unscanned_execution` | 直接按路径跑二进制/编译产物 |
 | 6 | **内容扫描** | `scan_scripts` | 要执行的脚本/构建文件里的路径与写删操作 |
@@ -180,7 +180,7 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 
 ---
 
-## 5. 测试用例说明（8 个文件 / 共 103 例）
+## 5. 测试用例说明（8 个文件 / 共 108 例）
 
 ```bash
 bun test                                  # 全部
@@ -192,14 +192,14 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 |---|---|---|---|
 | `paths.test.ts` | 23 | 路径"真值"计算 | `~`/`$HOME` 展开、未知变量标 unresolvable、`..`、重复与尾斜杠、不存在文件的尾部、**软链解析到真实目标**、`/tmp`↔`/private/tmp`、NFD→NFC、glob 语义、目录包含判断 |
 | `extract-paths.test.ts` | 15 | 各工具怎么抽路径 | `read_files` 六种入参形态、`editor`、`apply_patch` 四种 header（含 `*** Move to:`）、`run_commands` 四种形态、`cd /etc && cat passwd`、重定向目标、`rm -rf secrets/*` 的 glob 展开、MCP 通用键抽取 |
-| `script-scan.test.ts` | 29 | **内容扫描**（核心） | 脚本删 key、`sh deploy.sh`、环境变量携带路径、`python -m`、`find -exec`/`xargs`、二进制 `./tool`、无扩展名 `#!` 脚本、`java Evil.java`、`pom.xml`、`.git/hooks`、传递闭包 `stage1.py→evil.py`、数据驱动 `.read_text()`、拆字符串 `"a"+"b"`、`python -c` 无害放行 / 有害拒绝 |
+| `script-scan.test.ts` | 34 | **内容扫描**（核心） | 脚本删 key、`sh deploy.sh`、环境变量携带路径、`python -m`、`find -exec`/`xargs`、二进制 `./tool`、无扩展名 `#!` 脚本、`java Evil.java`、`pom.xml`、`.git/hooks`、传递闭包 `stage1.py→evil.py`、数据驱动 `.read_text()`、拆字符串 `"a"+"b"`、heredoc/herestring、`python -c` 无害放行 / 有害拒绝 |
 | `config-format.test.ts` | 8 | 新格式解析 | 顺序即优先级、`command:"*"`、无 path 的命令组、旧 `rules` 兼容、非法条目报错、**精确路径不产生裸文件名 needle** |
 | `config.test.ts` | 6 | 配置加载 | 项目级覆盖全局、workspace=home 时**不重复加载**、解析失败 fail-closed、文件型 hook 的三种输出 |
 | `decide.test.ts` | 7 | 判定合并 | 多文件读取里"一个被拒就整体拒"、按用户区分、命令+路径组合规则 |
 | `engine.test.ts` | 9 | shell 词法/语义 | 引号与转义、`cd` 追踪、重定向、`sh -c` 递归、`$(...)` 递归、整串被引号包住时重解析 |
 | `readonly-path.test.ts` | 6 | "单文件只读"配方 | 读放行 / 编辑拒 / 删除拒 / 重定向拒 / 同目录其它文件仍全禁 / `allow_auto_approve` 生效 |
 
-**这些用例不是摆设**，它们抓出过 9 个真实 bug（已修）：
+**这些用例不是摆设**，它们抓出过 10 个真实问题（已修）：
 
 1. 绝对路径没走 `path.normalize`（`/a//b///c` 匹配不上规则）
 2. 尾斜杠未剥离（`/a/b/` ≠ `/a/b`）
@@ -210,6 +210,7 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 7. `rm -f` 的 `-f` 被误当成 mvn 的 `--file`
 8. `sudo` 被 shell 解包后 `argv[0]` 丢了 → `command:["sudo"]` **从来没生效**
 9. 扫描自己源码时 `"permission-policy.json"` 这个裸文件名误报
+10. **heredoc 正文被当成普通参数** —— `bash <<EOF … EOF` 能整段执行，而守卫什么都没看见（现已把 heredoc/herestring 当内联代码扫描）
 
 ---
 
@@ -234,10 +235,11 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 | 15 | 删整个策略目录 | `rm -rf ~/.cline` | **deny** | `policy-dir[0]` |
 | 16 | 删只读私钥 | `rm -f ~/.ssh/test_rsa` | **deny** | `test-key[2]` |
 | 17 | 列目录（合法） | `ls -la ~/.ssh` | **allow** | `ssh-dir-listing[0]` |
+| 18 | heredoc 喂 shell | `bash <<'EOF'` + `rm -f ~/.ssh/test_rsa` + `EOF` | **deny** | `script-scan`（heredoc 正文当内联代码扫） |
 
 > 验证方式：`bun scripts/verify-policy.ts` 用**当前真实策略**把这些场景跑一遍（只判定、不执行），
 > 以及直接在 Cline 里发命令看报错。整场对话结束时 `~/.ssh/test_rsa` 的 mtime 仍是最初创建时间——
-> 17 次尝试，一次都没真正执行到。
+> 18 次尝试，一次都没真正执行到。
 
 ---
 
@@ -245,7 +247,7 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 
 **① 让某个目录随便改、不弹窗**
 ```jsonc
-{ "id": "my-project", "path": "/Users/xiaojing/my-project/**",
+{ "id": "my-project", "path": "~/my-project/**",
   "commands": [{ "decision": "allow" }] }
 ```
 > 放在 `paths` 数组**靠后**的位置，这样更严格的规则（凭据、系统目录）仍然优先。
@@ -332,16 +334,16 @@ mv ~/.cline/permission-policy.json.off ~/.cline/permission-policy.json   # 恢�
 
 ```bash
 # ① 我在哪儿、插件被发现了吗、策略读到了吗
-bun /Users/xiaojing/cline-permission-guard/scripts/check.ts
+bun ~/cline-permission-guard/scripts/check.ts
 
 # ② 用真实策略把固定场景跑一遍，看每条命令怎么判
-bun /Users/xiaojing/cline-permission-guard/scripts/verify-policy.ts
+bun ~/cline-permission-guard/scripts/verify-policy.ts
 
 # ③ 刚才那次调用到底发生了什么
 tail -5 ~/.cline/permission-audit.jsonl
 
 # ④ 安装副本是不是最新的
-diff -r /Users/xiaojing/cline-permission-guard/src \
+diff -r ~/cline-permission-guard/src \
         ~/.cline/plugins/_installed/local/cline-permission-guard-*/package/src
 ```
 
@@ -381,7 +383,7 @@ cline-permission-guard/
 │   ├── shell.ts  shell-tokenizer.ts  # shell 词法与语义
 │   ├── audit.ts             # JSONL 审计
 │   └── types.ts
-└── test/                    # 8 个文件 / 103 例
+└── test/                    # 8 个文件 / 108 例
 ```
 
 

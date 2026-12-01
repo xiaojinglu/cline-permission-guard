@@ -2,7 +2,7 @@
 
 基于 **path + command + user → allow / ask / deny** 的 Cline 权限管控插件。
 
-> 📖 **想先看"怎么用、怎么配"→ [GUIDE.md](./GUIDE.md) / 网页版 [GUIDE.html](./GUIDE.html)**（通俗手册：7 道门、全部配置项、105 个测试用例、17 条实战拦截记录、配方、排障）。
+> 📖 **想先看"怎么用、怎么配"→ [GUIDE.md](./GUIDE.md) / 网页版 [GUIDE.html](./GUIDE.html)**（通俗手册：7 道门、全部配置项、108 个测试用例、18 条实战拦截记录、配方、排障）。
 > 网页版由 `bun scripts/build-doc.ts` 从 `GUIDE.md` 生成（单文件、内嵌样式、自动目录），改完 md 重新跑一次即可。
 > 本文（README）偏设计与实现细节：源码引用、取舍分析、Layer 1/2/3 分层、已知绕过。
 
@@ -17,7 +17,7 @@
 
 ## 0. 先看清楚 Cline 到底提供了哪些“拦截点”
 
-设计权限系统前必须先知道宿主能做什么，否则会设计出做不到的语义。以下都来自本仓库源码（`/Users/xiaojing/cline`）：
+设计权限系统前必须先知道宿主能做什么，否则会设计出做不到的语义。以下都来自本仓库源码（`~/cline`）：
 
 **1) 插件只对 SDK / CLI / Kanban 生效**
 
@@ -445,9 +445,9 @@ $CLINE_DIR/plugins                ← 默认 ~/.cline/plugins（全局）
 
 ```
 search paths: [ "/tmp/demo-ws/.cline/plugins",
-                "/Users/xiaojing/.cline/plugins",
-                "/Users/xiaojing/Documents/Cline/Plugins" ]
-discovered:   [ "/Users/xiaojing/.cline/plugins/_installed/local/
+                "~/.cline/plugins",
+                "~/Documents/Cline/Plugins" ]
+discovered:   [ "~/.cline/plugins/_installed/local/
                  cline-permission-guard-97c016e7aaf5/package/src/plugin.ts" ]
 ```
 
@@ -461,7 +461,7 @@ discovered:   [ "/Users/xiaojing/.cline/plugins/_installed/local/
 
 ```bash
 # ① 官方安装（CLI 管理的目录，Desktop 同样会加载）
-cline plugin install --force /Users/xiaojing/cline-permission-guard
+cline plugin install --force ~/cline-permission-guard
 
 # ② 脚本安装（真拷贝，不是软链）
 bash scripts/install-desktop.sh
@@ -496,7 +496,7 @@ symlink 两者都是 `false`，会被直接跳过。所以必须**拷贝真实�
 
 ```bash
 # 1) 看 Cline 自己会加载哪个文件
-cd /Users/xiaojing/cline && bun -e "const m=await import('./sdk/packages/shared/src/storage/paths.ts');console.log(m.discoverPluginModulePaths(process.env.HOME+'/.cline/plugins'))"
+cd ~/cline && bun -e "const m=await import('./sdk/packages/shared/src/storage/paths.ts');console.log(m.discoverPluginModulePaths(process.env.HOME+'/.cline/plugins'))"
 
 # 2) 配一条一定会命中的 deny，重启 Desktop 后在对话里让它读 ~/.ssh/id_rsa
 cp examples/permission-policy.json ~/.cline/permission-policy.json
@@ -510,7 +510,7 @@ tail -f ~/.cline/permission-audit.jsonl
 ## 8. 安装与验证
 
 ```bash
-cd /Users/xiaojing/cline-permission-guard
+cd ~/cline-permission-guard
 
 # 1) 单测（79 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook）
 bun test
@@ -525,7 +525,7 @@ bun scripts/smoke.ts
 bun scripts/verify-policy.ts
 
 # 3) 装进 Cline（Desktop / CLI / Kanban 都生效）
-cline plugin install --force /Users/xiaojing/cline-permission-guard
+cline plugin install --force ~/cline-permission-guard
 #   或：bash scripts/install-desktop.sh
 #   → ~/.cline/plugins/_installed/local/cline-permission-guard-<hash>
 
