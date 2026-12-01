@@ -40,6 +40,8 @@ export interface ParsedShell {
 	commands: SimpleCommand[];
 	/** Reasons the input cannot be analysed; drives `defaults.unanalyzable`. */
 	opaque: string[];
+	/** Bodies of `<<EOF … EOF` heredocs (they feed stdin, i.e. they are code). */
+	heredocs: string[];
 }
 
 export type Token =

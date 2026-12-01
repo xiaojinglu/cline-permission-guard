@@ -7,7 +7,7 @@ import {
 	isWithinAny,
 	toPosixPath,
 } from "./paths";
-import { parseShell, SHELL_PROGRAMS, type SimpleCommand } from "./shell";
+import { parseShell, SHELL_PROGRAMS, type ParsedShell, type SimpleCommand } from "./shell";
 import { looksLikeScript } from "./scan";
 import type { Subject } from "./types";
 
@@ -296,6 +296,28 @@ function scriptsForCommand(
 	return scripts;
 }
 
+/** Programs that execute whatever arrives on stdin. */
+const STDIN_EXEC = new Set([
+	"bash",
+	"sh",
+	"zsh",
+	"dash",
+	"ksh",
+	"fish",
+	"python",
+	"python3",
+	"node",
+	"bun",
+	"deno",
+	"ruby",
+	"perl",
+	"php",
+	"Rscript",
+	"osascript",
+	"pwsh",
+	"powershell",
+]);
+
 /** Build tools whose behaviour lives in a config file next to the project. */
 const BUILD_FILES: Record<string, string[]> = {
 	mvn: ["pom.xml"],
@@ -511,6 +533,35 @@ export function extractSubjects(options: ExtractOptions): Extraction {
 		inspectPaths.push(...buildInputsFor(command, options));
 	};
 
+	// `bash <<EOF … EOF` / `python3 <<< "code"`: stdin carries the payload, so it
+	// is scanned exactly like `-c` inline code.
+	const noteShellExtras = (parsed: ParsedShell): void => {
+		const readsStdin = parsed.commands.some((command) =>
+			STDIN_EXEC.has(command.program),
+		);
+		if (!readsStdin) {
+			return;
+		}
+		for (const body of parsed.heredocs) {
+			if (body.trim().length > 0) {
+				inlineCode.push(body);
+			}
+		}
+		for (const command of parsed.commands) {
+			if (!STDIN_EXEC.has(command.program)) {
+				continue;
+			}
+			for (const redirect of command.redirects) {
+				if (
+					redirect.op.startsWith("<<<") &&
+					redirect.target.value.trim().length > 0
+				) {
+					inlineCode.push(redirect.target.value);
+				}
+			}
+		}
+	};
+
 	if (toolName === "run_commands" || toolName === "execute_command") {
 		const commands: Array<{ command: string; args?: string[] }> = [];
 		collectCommandStrings(options.input, commands);
@@ -524,6 +575,7 @@ export function extractSubjects(options: ExtractOptions): Extraction {
 				env: options.env,
 			});
 			opaque.push(...parsed.opaque);
+			noteShellExtras(parsed);
 			for (const command of parsed.commands) {
 				addCommand(command);
 			}
@@ -579,6 +631,7 @@ export function extractSubjects(options: ExtractOptions): Extraction {
 				env: options.env,
 			});
 			opaque.push(...parsed.opaque);
+			noteShellExtras(parsed);
 			for (const command of parsed.commands) {
 				addCommand(command);
 			}

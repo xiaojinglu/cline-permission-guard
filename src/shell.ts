@@ -56,6 +56,52 @@ export interface ParseShellOptions {
 }
 
 /**
+ * Pull `<<EOF … EOF` bodies out of the source before tokenising.
+ *
+ * Without this the body is parsed as ordinary arguments — and `bash <<EOF` would
+ * execute it while the guard saw nothing. Bodies are returned so the caller can
+ * scan them as code when the command reads stdin.
+ */
+export function extractHeredocs(src: string): {
+	source: string;
+	bodies: string[];
+} {
+	const lines = src.split("\n");
+	const out: string[] = [];
+	const bodies: string[] = [];
+
+	for (let index = 0; index < lines.length; index += 1) {
+		const line = lines[index] ?? "";
+		const markers = [
+			...line.matchAll(/<<(-?)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2/g),
+		];
+		out.push(line);
+		if (markers.length === 0) {
+			continue;
+		}
+		for (const marker of markers) {
+			const stripTabs = marker[1] === "-";
+			const delimiter = marker[3] ?? "";
+			const body: string[] = [];
+			index += 1;
+			while (index < lines.length) {
+				const current = lines[index] ?? "";
+				const candidate = stripTabs ? current.replace(/^\t+/, "") : current;
+				if (candidate.trim() === delimiter) {
+					break;
+				}
+				body.push(current);
+				out.push("");
+				index += 1;
+			}
+			bodies.push(body.join("\n"));
+		}
+	}
+
+	return { source: out.join("\n"), bodies };
+}
+
+/**
  * Parse a shell command string into simple commands, tracking `cd` so that
  * relative paths resolve against the directory the command actually runs in.
  */
@@ -64,7 +110,9 @@ export function parseShell(
 	options: ParseShellOptions,
 ): ParsedShell {
 	const env = options.env ?? (process.env as Record<string, string | undefined>);
-	const result: ParsedShell = { commands: [], opaque: [] };
+	const result: ParsedShell = { commands: [], opaque: [], heredocs: [] };
+	const extracted = extractHeredocs(src);
+	result.heredocs.push(...extracted.bodies);
 	let cwd = options.cwd;
 
 	const recurse = (text: string, depth: number): void => {
@@ -76,6 +124,7 @@ export function parseShell(
 		// Inner commands run in their own subshell, but their cwd starts at ours.
 		result.commands.push(...inner.commands);
 		result.opaque.push(...inner.opaque);
+		result.heredocs.push(...inner.heredocs);
 		if (depth === 0) {
 			for (const command of inner.commands) {
 				if (command.cwd !== cwd) {
@@ -227,7 +276,7 @@ export function parseShell(
 		redirects = [];
 	};
 
-	for (const token of tokenize(src, env)) {
+	for (const token of tokenize(extracted.source, env)) {
 		if (token.type === "op") {
 			if (isRedirectOp(token.value)) {
 				pendingRedirect = token.value;

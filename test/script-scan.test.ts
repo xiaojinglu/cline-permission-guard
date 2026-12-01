@@ -318,6 +318,29 @@ describe("python inline code", () => {
 	});
 });
 
+describe("heredocs and herestrings", () => {
+	test("a heredoc fed to a shell is scanned as code", () => {
+		writePolicy();
+		const command = ["bash <<'EOF'", `rm -f ${KEY}`, "EOF"].join("\n");
+		const result = run(command);
+		expect(result.decision).toBe("deny");
+		expect(result.ruleId).toBe("script-scan");
+	});
+
+	test("a harmless heredoc is allowed", () => {
+		writePolicy();
+		const command = ["cat <<'EOF'", "hello world", "EOF"].join("\n");
+		expect(run(command).decision).not.toBe("deny");
+	});
+
+	test("a herestring fed to an interpreter is scanned", () => {
+		writePolicy();
+		const result = run(`python3 <<< 'import os;os.remove("${KEY}")'`);
+		expect(result.decision).toBe("deny");
+		expect(result.ruleId).toBe("script-scan");
+	});
+});
+
 describe("compiled artefacts and deep commands", () => {
 	test("deny_unscanned_execution blocks a binary invoked by path", () => {
 		writePolicy({ deny_unscanned_execution: true });
