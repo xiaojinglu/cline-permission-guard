@@ -1,0 +1,27 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: unit tests
+        run: bun test
+
+      - name: example policy is valid JSON
+        run: jq -e . examples/permission-policy.json > /dev/null
+
+      - name: guide.html is in sync with guide.md
+        run: |
+          bun scripts/build-doc.ts
+          git diff --exit-code -- GUIDE.html
