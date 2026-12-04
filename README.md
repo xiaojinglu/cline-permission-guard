@@ -22,9 +22,13 @@
 {
   "id": "private-key",
   "path": "~/.ssh/id_rsa",
-  "commands": [
-    { "shell_command": ["cat", "head", "stat"], "cline_tools": "*", "decision": "allow" },
-    { "shell_command": "*", "cline_tools": "*", "decision": "deny", "reason": "只读文件：可读，不可改/删/移" }
+  "shell_commands": [                                  // shell 命令 → 权限
+    { "match": ["cat", "head", "stat"], "decision": "allow" },
+    { "match": "*", "decision": "deny", "reason": "只读文件：可读，不可改/删/移" }
+  ],
+  "cline_tools": [                                     // Cline 工具 → 权限（各管各的）
+    { "match": ["read_files"], "decision": "allow" },
+    { "match": "*", "decision": "deny", "reason": "只读文件：可读，不可改/删/移" }
   ]
 }
 ```
@@ -179,37 +183,43 @@ else if (policy.autoApprove === false) await this.requestToolApproval(...); // �
   "defaults": { "decision": "ask", "unanalyzable": "ask" },
   "paths": [
     { "id": "credentials", "path": ["~/.ssh/**", "**/.env"],
-      "commands": [{ "shell_command": "*", "cline_tools": "*", "decision": "deny", "reason": "credentials" }] },
+      "shell_commands": [{ "match": "*", "decision": "deny", "reason": "credentials" }],
+      "cline_tools":    [{ "match": "*", "decision": "deny", "reason": "credentials" }] },
     { "id": "prod", "path": "**/prod/**",
-      "commands": [{ "shell_command": "*", "cline_tools": "*", "decision": "ask", "user": ["alice@corp.com"] }] },
+      "shell_commands": [{ "match": "*", "decision": "ask" }],
+      "cline_tools":    [{ "match": "*", "decision": "ask" }] },
     { "id": "no-sudo", "path": "*",
-      "commands": [{ "shell_command": ["sudo", "/^(sh|bash)\\s+-c/"], "cline_tools": "*", "decision": "deny" }] }
+      "shell_commands": [{ "match": ["sudo", "/^(sh|bash)\\s+-c/"], "decision": "deny" }] }
   ]
 }
 ```
 
-### path 优先的写法（推荐，v2）
+### path 优先的写法（推荐，v3）
 
-先 `path`，再列 `command → 权限`，从上往下读就是优先级：
+先 `path`，再把两个维度各自的权限列出来；每个数组从上往下读就是优先级：
 
 ```jsonc
 "paths": [
   {
     "path": "~/.ssh/test_rsa",                          // ① 先写 path（"*" = 不限路径）
     "description": "测试私钥：只读",
-    "commands": [                                        // ② 再列权限组合
-      { "shell_command": "*", "cline_tools": ["read_files"], "decision": "allow" },      // 读类工具
-      { "shell_command": ["cat","head","stat"], "cline_tools": "*", "decision": "allow" },// 只读命令
-      { "shell_command": "*", "cline_tools": "*", "decision": "deny", "reason": "只读文件" } // 兜底
+    "shell_commands": [                                  // ② shell 命令（run_commands）→ 权限
+      { "match": ["cat","head","stat"], "decision": "allow" },
+      { "match": "*", "decision": "deny", "reason": "只读文件" }
+    ],
+    "cline_tools": [                                     // ③ Cline 工具（read_files/editor/…）→ 权限
+      { "match": ["read_files"], "decision": "allow" },
+      { "match": "*", "decision": "deny", "reason": "只读文件" }
     ]
   },
   {
-    "path": "~/.ssh/**",                                 // ③ 同一目录的其它文件
-    "commands": [{ "shell_command": "*", "cline_tools": "*", "decision": "deny" }]
+    "path": "~/.ssh/**",                                 // ④ 同一目录的其它文件
+    "shell_commands": [{ "match": "*", "decision": "deny" }],
+    "cline_tools":    [{ "match": "*", "decision": "deny" }]
   },
   {
-    "path": "*",                                         // ④ 不限路径的命令规则
-    "commands": [{ "shell_command": ["sudo"], "cline_tools": "*", "decision": "deny" }]
+    "path": "*",                                         // ⑤ 不限路径，只按命令匹配
+    "shell_commands": [{ "match": ["sudo"], "decision": "deny" }]
   }
 ]
 ```
@@ -217,14 +227,21 @@ else if (policy.autoApprove === false) await this.requestToolApproval(...); // �
 | 写法 | 含义 |
 | --- | --- |
 | `"path": "~/.ssh/**"` / `"path": "*"` | 路径（glob 可用）；`"*"` = 不限路径 |
-| `"shell_command": ["rm","mv"]` | 匹配 shell 命令（program / argv 前缀 / `/regex/`）；`"*"` = 任意 |
-| `"cline_tools": ["editor"]` | 匹配 Cline 工具名（`read_files`/`editor`/`apply_patch`/`mcp_*`）；`"*"` = 任意 |
-| 两者都是 `"*"` | 该 path 下的**任何**操作 |
-| 数组顺序 | **就是优先级**：从上往下第一个命中的生效 |
+| `"shell_commands": [{ "match": … }]` | 匹配 shell 命令（program / argv 前缀 / `/regex/`）；`"match": "*"` = 任意命令 |
+| `"cline_tools": [{ "match": … }]` | 匹配 Cline 工具名（`read_files`/`editor`/`apply_patch`/`mcp_*`）；`"match": "*"` = 任意工具 |
+| 两组各一条 `"match": "*"` | 该 path 下的**任何**操作 |
+| 只写其中一组 | 另一维度不受这条规则约束 |
+| 数组顺序 | **就是优先级**：每个数组内从上往下第一个命中的生效 |
 | `reason` / `description` | 出现在 deny 提示与审计日志里 |
 
-三个维度**都建议显式写** `"*"`（省略等价于 `*`，仅为兼容保留）。旧键名 `command` / `tools` 仍兼容。
-`user` 字段可用（本次未使用）：`{ "shell_command": ["rm"], "cline_tools": "*", "user": ["alice@corp.com"], "decision": "allow" }`。
+> **为什么是两个数组**：一条规则只能落在一种主体上 —— `read_files` 产生“文件主体”，
+> `run_commands` 产生“命令主体”。旧写法把两个维度塞进同一条 entry 共用一个 `decision`，
+> 两个都写具体列表时就是**死规则**（文件主体走不到 command 分支，命令主体的工具名又永远不是
+> `read_files`），命中不了任何调用且不报错。现在各管各的，写错在加载期就报错。
+>
+> 旧写法继续兼容（`commands` + `shell_command` / `cline_tools` / `command` / `tools`）；
+> 迁移：`bun scripts/migrate-policy.ts`。
+> `user` 同样可以写在条目里：`{ "match": ["rm"], "user": ["alice@corp.com"], "decision": "allow" }`。
 
 ### 字段
 
@@ -253,8 +270,9 @@ else if (policy.autoApprove === false) await this.requestToolApproval(...); // �
 | --- | --- | --- |
 | `rules[].decision` | 必填 | `allow\|ask\|deny` |
 | `rules[].path` | `string[]` | 绝对/`~` 开头的 glob；静态前缀会被 realpath 规范化 |
-| `rules[].command` | `string[]` | 三种写法见下（新键名 `shell_command`） |
-| `rules[].tools` | `string[]` | 工具名 glob，支持 `mcp_*`（新键名 `cline_tools`） |
+| `rules[].command` | `string[]` | shell 命令匹配，三种写法见下（配置里写在 `shell_commands[].match`） |
+| `rules[].tools` | `string[]` | 工具名 glob，支持 `mcp_*`（配置里写在 `cline_tools[].match`） |
+| `rules[].subjectKind` | `"path" \| "command"` | 由分组决定：`shell_commands` 生成的规则只作用于命令主体，`cline_tools` 的只作用于文件主体 |
 | `rules[].user` | `string[]` | 匹配 email / distinctId / organizationId / OS 用户；`*` = 任何人 |
 | `rules[].priority` | `number` | 大者先匹配（默认 0；同优先级项目级优先，再按书写顺序） |
 | `rules[].reason` | `string` | deny 时回给模型的说明（会出现在 `skip.reason`） |
@@ -284,31 +302,31 @@ else if (policy.autoApprove === false) await this.requestToolApproval(...); // �
 
 只会拦 `rm -rf /etc/nginx`，不会拦 `rm -rf ./dist`。
 
+v3 分组写法里，`shell_commands` 生成的规则带 `subjectKind: "command"`、`cline_tools` 生成的带 `"path"`，
+所以 `match: "*"` 只在自己的维度里表示“任意”，不会串到另一维度去（否则 shell 侧的 catch-all 会把
+`read_files` 一起 deny 掉 —— 这个 bug 就是被 `test/config-format.test.ts` 抓出来的）。
+
 ### 配方：把单个文件设为只读
 
-三个规则按 `priority` 从大到小匹配，先读规则、再兜底 deny：
-
-| priority | 规则 | 作用 |
-| --- | --- | --- |
-| 300 | `allow` + `tools: ["read_files"]` + `path` | 读文件类工具放行（不弹窗） |
-| 290 | `allow` + `command: [cat, head, stat …]` + `path` | 只读 shell 命令放行 |
-| 200 | `deny` + 仅 `path` | **其余一切**：写/删/改名/改权限/重定向 → 直接拒绝 |
-| 0 | `deny` + `~/.ssh/**` | 同目录其它文件仍然全禁 |
+一条 path 组、两个维度各写一份白名单，最后各自兜底 deny：
 
 ```jsonc
-{ "id": "test-key-read-tool", "decision": "allow", "priority": 300,
-  "tools": ["read_files"], "path": ["~/.ssh/test_rsa"] },
-{ "id": "test-key-read-command", "decision": "allow", "priority": 290,
-  "command": ["cat", "head", "tail", "less", "grep", "stat", "ls", "wc", "file"],
-  "path": ["~/.ssh/test_rsa"] },
-{ "id": "test-key-readonly", "decision": "deny", "priority": 200,
-  "path": ["~/.ssh/test_rsa"], "reason": "只读文件，禁止修改/删除" }
+{ "id": "test-key", "path": "~/.ssh/test_rsa",
+  "shell_commands": [
+    { "match": ["cat","head","tail","less","grep","stat","ls","wc","file"], "decision": "allow" },
+    { "match": "*", "decision": "deny", "reason": "只读文件，禁止修改/删除" }   // 命令兜底
+  ],
+  "cline_tools": [
+    { "match": ["read_files"], "decision": "allow" },
+    { "match": "*", "decision": "deny", "reason": "只读文件，禁止修改/删除" }   // 工具兜底
+  ] }
 ```
 
 两个设计要点：
 
-1. 兜底规则只写 `path`，所以它覆盖**所有**工具和**所有**命令；漏在 allow 名单外的动作一律落到 deny（fail-safe），不需要穷举 `rm/mv/truncate/sed -i/tee/…`。
-2. `cp` / `ln` 也会被拒 —— 把只读文件复制/硬链到别处等于外泄，安全侧这么处理更合理；确实要放行再往 `command` 白名单里加。
+1. 兜底条目只写 `match: "*"`，所以它覆盖**该维度的所有**动作；漏在 allow 名单外的动作一律落到 deny（fail-safe），不需要穷举 `rm/mv/truncate/sed -i/tee/…`。
+2. `cp` / `ln` 也会被拒 —— 把只读文件复制/硬链到别处等于外泄，安全侧这么处理更合理；确实要放行再往 allow 白名单里加。
+3. 同目录的其它文件由后面的 `~/.ssh/**` 组整体拒绝（先命中先赢）。
 
 回归测试：`test/readonly-path.test.ts`（读放行 / 编辑拦截 / 删除拦截 / 重定向拦截 / 同目录其它文件仍全禁）。
 

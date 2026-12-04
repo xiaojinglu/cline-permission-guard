@@ -184,6 +184,67 @@ describe("path-centric config format", () => {
 		).toBe("allow");
 	});
 
+	test("split form: shell_commands / cline_tools 各自一条 decision", () => {
+		const policy = load({
+			defaults: { decision: "ask" },
+			paths: [
+				{
+					path: "/tmp/split",
+					shell_commands: [
+						{ match: ["cat"], decision: "allow" },
+						{ match: "*", decision: "deny", reason: "no shell" },
+					],
+					cline_tools: [
+						{ match: ["read_files"], decision: "allow" },
+						{ match: "*", decision: "deny", reason: "no tools" },
+					],
+				},
+			],
+		});
+		expect(policy.errors).toEqual([]);
+		expect(decideFor(policy, "run_commands", "cat /tmp/split")).toBe("allow");
+		expect(decideFor(policy, "run_commands", "rm /tmp/split")).toBe("deny");
+		expect(
+			decideFor(policy, "read_files", { files: [{ path: "/tmp/split" }] }),
+		).toBe("allow");
+		expect(decideFor(policy, "editor", { path: "/tmp/split", new_text: "x" })).toBe(
+			"deny",
+		);
+	});
+
+	test("legacy entry that constrains both dimensions is rejected", () => {
+		const policy = load({
+			paths: [
+				{
+					path: "/tmp/dead",
+					commands: [
+						{
+							shell_command: ["cat"],
+							cline_tools: ["read_files"],
+							decision: "allow",
+						},
+					],
+				},
+			],
+		});
+		expect(policy.errors.length).toBe(1);
+		// 配置有错时只会剩下兜底规则，那条死规则不会生效。
+		expect(policy.rules.map((rule) => rule.id)).toEqual(["__config_error__"]);
+	});
+
+	test("mixing commands with the split form is rejected", () => {
+		const policy = load({
+			paths: [
+				{
+					path: "/tmp/mix",
+					commands: [{ decision: "allow" }],
+					shell_commands: [{ decision: "deny" }],
+				},
+			],
+		});
+		expect(policy.errors.length).toBe(1);
+	});
+
 	test("旧键名 command / tools 仍然兼容", () => {
 		const policy = load({
 			defaults: { decision: "allow" },

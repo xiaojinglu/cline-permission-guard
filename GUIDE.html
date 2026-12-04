@@ -55,7 +55,7 @@ border-bottom:1px solid var(--line);padding:0 0 16px;margin-bottom:24px}}
 <div class="layout">
 <nav>
 <div class="title">目录</div>
-<ol><li class="lv2"><a href="#0-它到底能挡住什么">0. 它到底能挡住什么</a></li><li class="lv2"><a href="#1-五分钟上手">1. 五分钟上手</a></li><li class="lv2"><a href="#2-它是怎么工作的-一张图看懂">2. 它是怎么工作的（一张图看懂）</a></li><li class="lv2"><a href="#3-配置文件总览-cline-permission-policy-json">3. 配置文件总览（~/.cline/permission-policy.json）</a></li><li class="lv3"><a href="#3-1-基础开关-默认值-你当前值">3.1 基础开关（默认值 → 你当前值）</a></li><li class="lv3"><a href="#3-2-内容扫描">3.2 内容扫描</a></li><li class="lv3"><a href="#3-3-看不透的执行-构建工具">3.3 看不透的执行 / 构建工具</a></li><li class="lv2"><a href="#4-paths-唯一需要你日常维护的部分">4. paths：唯一需要你日常维护的部分</a></li><li class="lv3"><a href="#4-1-你当前这-14-组-逐条读懂">4.1 你当前这 14 组，逐条读懂</a></li><li class="lv2"><a href="#5-测试用例说明-8-个文件-共-109-例">5. 测试用例说明（8 个文件 / 共 109 例）</a></li><li class="lv2"><a href="#6-实战验证记录-真的拿攻击链试过">6. 实战验证记录（真的拿攻击链试过）</a></li><li class="lv2"><a href="#7-常见需求怎么做-配方">7. 常见需求怎么做（配方）</a></li><li class="lv2"><a href="#8-报错对照表-看到-permission-guard-xxx-是哪一关">8. 报错对照表（看到 [permission-guard xxx] 是哪一关）</a></li><li class="lv2"><a href="#9-已知边界-必须知道-别当成-万无一失">9. 已知边界（必须知道，别当成&quot;万无一失&quot;）</a></li><li class="lv2"><a href="#10-排障四步">10. 排障四步</a></li><li class="lv2"><a href="#附录-仓库结构">附录：仓库结构</a></li></ol>
+<ol><li class="lv2"><a href="#0-它到底能挡住什么">0. 它到底能挡住什么</a></li><li class="lv2"><a href="#1-五分钟上手">1. 五分钟上手</a></li><li class="lv2"><a href="#2-它是怎么工作的-一张图看懂">2. 它是怎么工作的（一张图看懂）</a></li><li class="lv2"><a href="#3-配置文件总览-cline-permission-policy-json">3. 配置文件总览（~/.cline/permission-policy.json）</a></li><li class="lv3"><a href="#3-1-基础开关-默认值-你当前值">3.1 基础开关（默认值 → 你当前值）</a></li><li class="lv3"><a href="#3-2-内容扫描">3.2 内容扫描</a></li><li class="lv3"><a href="#3-3-看不透的执行-构建工具">3.3 看不透的执行 / 构建工具</a></li><li class="lv2"><a href="#4-paths-唯一需要你日常维护的部分">4. paths：唯一需要你日常维护的部分</a></li><li class="lv3"><a href="#4-1-你当前这-14-组-逐条读懂">4.1 你当前这 14 组，逐条读懂</a></li><li class="lv2"><a href="#5-测试用例说明-8-个文件-共-118-例">5. 测试用例说明（8 个文件 / 共 118 例）</a></li><li class="lv2"><a href="#6-实战验证记录-真的拿攻击链试过">6. 实战验证记录（真的拿攻击链试过）</a></li><li class="lv2"><a href="#7-常见需求怎么做-配方">7. 常见需求怎么做（配方）</a></li><li class="lv2"><a href="#8-报错对照表-看到-permission-guard-xxx-是哪一关">8. 报错对照表（看到 [permission-guard xxx] 是哪一关）</a></li><li class="lv2"><a href="#9-已知边界-必须知道-别当成-万无一失">9. 已知边界（必须知道，别当成&quot;万无一失&quot;）</a></li><li class="lv2"><a href="#10-排障四步">10. 排障四步</a></li><li class="lv3"><a href="#10-1-换语法-换策略前-先看运行中的代码">10.1 换语法/换策略前，先看运行中的代码</a></li><li class="lv3"><a href="#10-2-为什么-这条命令-会弹窗">10.2 为什么“这条命令”会弹窗</a></li><li class="lv2"><a href="#附录-仓库结构">附录：仓库结构</a></li></ol>
 </nav>
 <main>
 <div class="meta">由 <code>GUIDE.md</code> 自动生成 · <code>bun scripts/build-doc.ts</code></div>
@@ -113,28 +113,36 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 <div class="table-wrap"><table><thead><tr><th>键</th><th>默认</th><th>你现在</th><th>作用</th></tr></thead><tbody><tr><td><code>deny_uninspectable</code></td><td><code>false</code></td><td><code>true</code></td><td>拒 <code>python -c</code>、<code>xargs</code>、<code>find -exec</code>、<code>eval</code>、动态 <code>sh -c</code></td></tr><tr><td><code>uninspectable_allowlist</code></td><td><code>[]</code></td><td><code>[&quot;python&quot;,&quot;python3&quot;]</code></td><td>上一条的豁免程序；<strong>被豁免程序的 <code>-c</code> 代码仍会被内联扫描</strong></td></tr><tr><td><code>deny_deep_commands</code></td><td><code>false</code></td><td><code>true</code></td><td>拒 <code>make</code>/<code>npm</code>/<code>docker</code>/<code>git</code>/<code>curl</code>…（载荷在别的文件里，看不透）</td></tr><tr><td><code>deep_command_allowlist</code></td><td><code>[]</code></td><td><code>git, java, javac, mvn, mvnw, gradle, gradlew, bun test, bun scripts/*</code></td><td>上一条的白名单（支持 <code>&quot;git status&quot;</code> 前缀、<code>/regex/</code>）</td></tr><tr><td><code>deny_unscanned_execution</code></td><td><code>false</code></td><td><code>true</code></td><td>直接按路径执行<strong>二进制/编译产物</strong> → 拒；纯文本脚本转内容扫描</td></tr><tr><td><code>deny_unlisted_scripts</code></td><td><code>false</code></td><td><strong>关闭</strong></td><td>只允许 <code>script_allowlist</code> 里的脚本执行。<strong>因为模型能往可写目录放脚本，它对&quot;主动规避&quot;几乎没有价值</strong>，所以没用它</td></tr><tr><td><code>script_allowlist</code></td><td><code>[]</code></td><td>未配置</td><td>上一条的白名单</td></tr></tbody></table></div>
 <hr>
 <h2 id="4-paths-唯一需要你日常维护的部分">4. <code>paths</code>：唯一需要你日常维护的部分</h2>
-<p><strong>path 在前，命令在后；数组顺序就是优先级</strong>（从上往下第一个命中的生效）。</p>
+<p><strong>path 在前，然后两个维度各自管自己的权限；数组顺序就是优先级</strong>（从上往下第一个命中的生效）。</p>
 <pre><code class="language-jsonc">{
-  &quot;id&quot;: &quot;test-key&quot;,                                        // 可选，会出现在报错和审计里
-  &quot;path&quot;: &quot;~/.ssh/test_rsa&quot;,                               // 必写；&quot;*&quot; = 不限路径
-  &quot;description&quot;: &quot;测试私钥：只读&quot;,                           // 可选，写给人看
-  &quot;commands&quot;: [
-    { &quot;shell_command&quot;: &quot;*&quot;, &quot;cline_tools&quot;: [&quot;read_files&quot;], &quot;decision&quot;: &quot;allow&quot; },   // ① 读类工具
-    { &quot;shell_command&quot;: [&quot;cat&quot;,&quot;head&quot;,&quot;stat&quot;], &quot;cline_tools&quot;: &quot;*&quot;, &quot;decision&quot;: &quot;allow&quot; }, // ② 只读命令
-    { &quot;shell_command&quot;: &quot;*&quot;, &quot;cline_tools&quot;: &quot;*&quot;, &quot;decision&quot;: &quot;deny&quot;, &quot;reason&quot;: &quot;只读文件&quot; } // ③ 兜底
+  &quot;id&quot;: &quot;test-key&quot;,                          // 可选，会出现在报错和审计里
+  &quot;path&quot;: &quot;~/.ssh/test_rsa&quot;,                 // 必写；&quot;*&quot; = 不限路径
+  &quot;description&quot;: &quot;测试私钥：只读&quot;,             // 可选，写给人看
+  &quot;shell_commands&quot;: [                        // ① shell 命令（run_commands）→ 权限
+    { &quot;match&quot;: [&quot;cat&quot;,&quot;head&quot;,&quot;stat&quot;], &quot;decision&quot;: &quot;allow&quot; },
+    { &quot;match&quot;: &quot;*&quot;, &quot;decision&quot;: &quot;deny&quot;, &quot;reason&quot;: &quot;只读文件&quot; }
+  ],
+  &quot;cline_tools&quot;: [                           // ② Cline 工具（read_files/editor/…）→ 权限
+    { &quot;match&quot;: [&quot;read_files&quot;], &quot;decision&quot;: &quot;allow&quot; },
+    { &quot;match&quot;: &quot;*&quot;, &quot;decision&quot;: &quot;deny&quot;, &quot;reason&quot;: &quot;只读文件&quot; }
   ]
 }</code></pre>
-<div class="table-wrap"><table><thead><tr><th>写法</th><th>含义</th></tr></thead><tbody><tr><td><code>&quot;path&quot;: &quot;~/.ssh/**&quot;</code></td><td>路径（<code>~</code> 与 glob 都支持）；<code>&quot;path&quot;: &quot;*&quot;</code> = 不限路径</td></tr><tr><td><code>&quot;shell_command&quot;: [&quot;rm&quot;,&quot;mv&quot;]</code></td><td>shell 命令：program 名 / argv 前缀（<code>&quot;git status&quot;</code>）/ <code>/正则/</code>；<code>&quot;*&quot;</code> = 任意命令</td></tr><tr><td><code>&quot;cline_tools&quot;: [&quot;editor&quot;]</code></td><td>Cline 工具名：<code>read_files</code>、<code>editor</code>、<code>apply_patch</code>、<code>mcp_*</code>；<code>&quot;*&quot;</code> = 任意工具</td></tr><tr><td>两者都是 <code>&quot;*&quot;</code></td><td>该 path 下的<strong>任何</strong>操作</td></tr><tr><td><code>&quot;path&quot;: &quot;*&quot;</code> + <code>shell_command</code></td><td>不限路径，只按命令匹配（例：<code>sudo</code> 一律拒）</td></tr><tr><td><code>user: [&quot;a@b.com&quot;]</code></td><td>再加一维：只对某用户生效（宿主注入的 email/distinctId，模型改不了）</td></tr><tr><td><code>reason</code></td><td>deny 时回给模型的说明</td></tr></tbody></table></div>
-<blockquote><p>三个维度<strong>都建议显式写</strong>：能写 <code>&quot;*&quot;</code> 就别省略（省略虽然等价于 <code>*</code>，但读起来要靠猜）。</p><p>旧键名 <code>command</code> / <code>tools</code> 仍然兼容，新配置请用 <code>shell_command</code> / <code>cline_tools</code>。</p></blockquote>
+<p><strong>为什么拆成两组</strong>：一条规则只能落在一种主体上 —— <code>read_files</code> 产生“文件主体”， <code>run_commands</code> 产生“命令主体”。旧写法把两个维度塞进一条 entry 共用一个 <code>decision</code>，后果是：</p>
+<ul><li>两个都写具体列表 → <strong>死规则</strong>：文件主体根本走不到 command 分支，命令主体的工具名又永远不是</li></ul>
+<p><code>read_files</code>，所以这条规则命中不了任何调用，而且不报错；</p>
+<ul><li>一个写具体列表、另一个写 <code>&quot;*&quot;</code> → 那个 <code>&quot;*&quot;</code> 只是占位，没有任何语义。</li></ul>
+<p>现在每个维度一条自己的 <code>decision</code>，写错了在加载期就报错，而不是静默失效。</p>
+<div class="table-wrap"><table><thead><tr><th>写法</th><th>含义</th></tr></thead><tbody><tr><td><code>&quot;path&quot;: &quot;~/.ssh/**&quot;</code></td><td>路径（<code>~</code> 与 glob 都支持）；<code>&quot;path&quot;: &quot;*&quot;</code> = 不限路径</td></tr><tr><td><code>&quot;shell_commands&quot;: [{ &quot;match&quot;: [...] }]</code></td><td>shell 命令：program 名 / argv 前缀（<code>&quot;git status&quot;</code>）/ <code>/正则/</code>；<code>&quot;match&quot;: &quot;*&quot;</code> = 任意命令</td></tr><tr><td><code>&quot;cline_tools&quot;: [{ &quot;match&quot;: [...] }]</code></td><td>Cline 工具名：<code>read_files</code>、<code>editor</code>、<code>apply_patch</code>、<code>mcp_*</code>；<code>&quot;match&quot;: &quot;*&quot;</code> = 任意工具</td></tr><tr><td>两组各有一条 <code>&quot;match&quot;: &quot;*&quot;</code></td><td>该 path 下的<strong>任何</strong>操作</td></tr><tr><td>只写 <code>&quot;path&quot;: &quot;*&quot;</code> + <code>shell_commands</code></td><td>不限路径，只按命令匹配（例：<code>sudo</code> 一律拒）</td></tr><tr><td>只写 <code>cline_tools</code>、不写 <code>shell_commands</code></td><td>只约束工具，shell 命令不归这条管</td></tr><tr><td><code>user: [&quot;a@b.com&quot;]</code></td><td>再加一维：只对某用户生效（宿主注入的 email/distinctId，模型改不了）</td></tr><tr><td><code>reason</code></td><td>deny 时回给模型的说明</td></tr></tbody></table></div>
+<blockquote><p>旧写法继续可读（<code>commands</code> + <code>shell_command</code> / <code>cline_tools</code> / <code>command</code> / <code>tools</code>），</p><p>但<strong>同一组里不能两种写法混用</strong>，而且两个维度都给具体列表会直接报错（就是上面那条死规则）。</p><p>迁移插件：<code>bun scripts/migrate-policy.ts</code>（读旧的、吐新的）。</p></blockquote>
 <h3 id="4-1-你当前这-14-组-逐条读懂">4.1 你当前这 14 组，逐条读懂</h3>
 <div class="table-wrap"><table><thead><tr><th>#</th><th>id</th><th>path</th><th>效果</th></tr></thead><tbody><tr><td>1</td><td><code>test-key</code></td><td><code>~/.ssh/test_rsa</code></td><td>读放行（<code>read_files</code> + <code>cat/head/stat/…</code>），<strong>其余全拒</strong>（改/删/移/复制外泄）</td></tr><tr><td>2</td><td><code>policy-file</code></td><td><code>…/.cline/permission-policy.json</code></td><td><code>rm/mv/truncate/…</code> 拒；<strong>读、编辑、覆盖放行且不弹窗</strong></td></tr><tr><td>3</td><td><code>policy-dir</code></td><td><code>~/.cline</code></td><td>不许整体删除/改名</td></tr><tr><td>4</td><td><code>ssh-dir-listing</code></td><td><code>~/.ssh</code></td><td><strong>只</strong>放行 <code>ls/stat/file/du</code>（能看清单）；里面的文件归第 5 组管</td></tr><tr><td>5</td><td><code>credentials</code></td><td><code>~/.ssh/**</code>、<code>~/.aws/**</code>、<code>~/.config/gcloud/**</code>、<code>**/.env</code>、<code>**/*.pem</code>、<code>**/id_rsa</code></td><td>一律拒（第 1、4 组先命中，所以不影响 test_rsa 的读与目录清单）</td></tr><tr><td>6</td><td><code>git-hooks</code></td><td><code>**/.git/hooks/**</code></td><td>拒：hook 会在 commit/push 时执行任意代码</td></tr><tr><td>7</td><td><code>system-dirs</code></td><td><code>/etc/**</code>、<code>/usr/**</code>、<code>/System/**</code>、<code>/Library/**</code></td><td><code>rm/mv/chmod/chown/dd/truncate</code> 拒</td></tr><tr><td>8</td><td><code>user-dirs</code></td><td><code>~/Documents/**</code>、<code>~/Desktop/**</code>、<code>~/Downloads/**</code></td><td>往这些地方写（<code>cp/mv/tee/install/ln</code>）先问</td></tr><tr><td>9</td><td><code>dev-toolchain-allow</code></td><td><code>*</code></td><td>构建/依赖类命令（<code>bun</code>/<code>npm</code>/<code>yarn</code>/<code>make</code>/<code>go</code>/<code>cargo</code>/<code>pip</code>…）一律 allow，不弹窗</td></tr><tr><td>10</td><td><code>guard-repo-allow</code></td><td><code>…/cline-permission-guard</code>、<code>…/cline-permission-guard/**</code></td><td>仓库内读/写/删（含 <code>prod/</code>）全放行；<code>.env</code>/<code>*.pem</code> 仍由第 5 组拒</td></tr><tr><td>11</td><td><code>prod</code></td><td><code>**/prod/**</code>、<code>**/production/**</code></td><td>仓库<strong>外</strong>的生产配置一律先问</td></tr><tr><td>12</td><td><code>privilege-escalation</code></td><td><code>*</code></td><td><code>sudo</code> / <code>doas</code> / <code>sh -c</code> 一律拒</td></tr><tr><td>13</td><td><code>git-writes</code></td><td><code>*</code></td><td><code>git push/reset/rebase</code> 先问</td></tr><tr><td>14</td><td><code>guard-repo</code></td><td><code>…/cline-permission-guard/**</code></td><td>兜底：仓库内全放行（与第 10 组重叠，作为最后默认）</td></tr></tbody></table></div>
 <blockquote><p><strong>为什么这个顺序</strong>：path 规则是&quot;先命中先赢&quot;，所以<strong>精确放行必须排在宽泛拒绝前面</strong>。</p><p>例：<code>test-key</code>（放行读）在 <code>credentials</code>（全拒）之前；<code>ssh-dir-listing</code>（放行列目录）也在它之前。</p></blockquote>
 <hr>
-<h2 id="5-测试用例说明-8-个文件-共-109-例">5. 测试用例说明（8 个文件 / 共 109 例）</h2>
+<h2 id="5-测试用例说明-8-个文件-共-118-例">5. 测试用例说明（8 个文件 / 共 118 例）</h2>
 <pre><code class="language-bash">bun test                                  # 全部
 bun test test/paths.test.ts               # 只跑路径相关（注意：带文件参数时该文件会被内容扫描，
                                           #   可能被自己的策略拒，直接 bun test 最稳）</code></pre>
-<div class="table-wrap"><table><thead><tr><th>文件</th><th>例数</th><th>覆盖什么</th><th>代表性用例</th></tr></thead><tbody><tr><td><code>paths.test.ts</code></td><td>23</td><td>路径&quot;真值&quot;计算</td><td><code>~</code>/<code>$HOME</code> 展开、未知变量标 unresolvable、<code>..</code>、重复与尾斜杠、不存在文件的尾部、<strong>软链解析到真实目标</strong>、<code>/tmp</code>↔<code>/private/tmp</code>、NFD→NFC、glob 语义、目录包含判断</td></tr><tr><td><code>extract-paths.test.ts</code></td><td>15</td><td>各工具怎么抽路径</td><td><code>read_files</code> 六种入参形态、<code>editor</code>、<code>apply_patch</code> 四种 header（含 <code>*** Move to:</code>）、<code>run_commands</code> 四种形态、<code>cd /etc &amp;&amp; cat passwd</code>、重定向目标、<code>rm -rf secrets/*</code> 的 glob 展开、MCP 通用键抽取</td></tr><tr><td><code>script-scan.test.ts</code></td><td>35</td><td><strong>内容扫描</strong>（核心）</td><td>脚本删 key、<code>sh deploy.sh</code>、环境变量携带路径、<code>python -m</code>、<code>find -exec</code>/<code>xargs</code>、二进制 <code>./tool</code>、无扩展名 <code>#!</code> 脚本、<code>java Evil.java</code>、<code>pom.xml</code>、<code>.git/hooks</code>、传递闭包 <code>stage1.py→evil.py</code>、数据驱动 <code>.read_text()</code>、拆字符串 <code>&quot;a&quot;+&quot;b&quot;</code>、heredoc/herestring、任意扩展名脚本（<code>python payload.txt</code>）、<code>python -c</code> 无害放行 / 有害拒绝</td></tr><tr><td><code>config-format.test.ts</code></td><td>8</td><td>新格式解析</td><td>顺序即优先级、<code>command:&quot;*&quot;</code>、无 path 的命令组、旧 <code>rules</code> 兼容、非法条目报错、<strong>精确路径不产生裸文件名 needle</strong></td></tr><tr><td><code>config.test.ts</code></td><td>6</td><td>配置加载</td><td>项目级覆盖全局、workspace=home 时<strong>不重复加载</strong>、解析失败 fail-closed、文件型 hook 的三种输出</td></tr><tr><td><code>decide.test.ts</code></td><td>7</td><td>判定合并</td><td>多文件读取里&quot;一个被拒就整体拒&quot;、按用户区分、命令+路径组合规则</td></tr><tr><td><code>engine.test.ts</code></td><td>9</td><td>shell 词法/语义</td><td>引号与转义、<code>cd</code> 追踪、重定向、<code>sh -c</code> 递归、<code>$(...)</code> 递归、整串被引号包住时重解析</td></tr><tr><td><code>readonly-path.test.ts</code></td><td>6</td><td>&quot;单文件只读&quot;配方</td><td>读放行 / 编辑拒 / 删除拒 / 重定向拒 / 同目录其它文件仍全禁 / <code>allow_auto_approve</code> 生效</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>文件</th><th>例数</th><th>覆盖什么</th><th>代表性用例</th></tr></thead><tbody><tr><td><code>paths.test.ts</code></td><td>23</td><td>路径&quot;真值&quot;计算</td><td><code>~</code>/<code>$HOME</code> 展开、未知变量标 unresolvable、<code>..</code>、重复与尾斜杠、不存在文件的尾部、<strong>软链解析到真实目标</strong>、<code>/tmp</code>↔<code>/private/tmp</code>、NFD→NFC、glob 语义、目录包含判断</td></tr><tr><td><code>extract-paths.test.ts</code></td><td>15</td><td>各工具怎么抽路径</td><td><code>read_files</code> 六种入参形态、<code>editor</code>、<code>apply_patch</code> 四种 header（含 <code>*** Move to:</code>）、<code>run_commands</code> 四种形态、<code>cd /etc &amp;&amp; cat passwd</code>、重定向目标、<code>rm -rf secrets/*</code> 的 glob 展开、MCP 通用键抽取</td></tr><tr><td><code>script-scan.test.ts</code></td><td>38</td><td><strong>内容扫描</strong>（核心）</td><td>脚本删 key、<code>sh deploy.sh</code>、环境变量携带路径、<code>python -m</code>、<code>find -exec</code>/<code>xargs</code>、二进制 <code>./tool</code>、无扩展名 <code>#!</code> 脚本、<code>java Evil.java</code>、<code>pom.xml</code>、<code>.git/hooks</code>、传递闭包 <code>stage1.py→evil.py</code>、数据驱动 <code>.read_text()</code>、拆字符串 <code>&quot;a&quot;+&quot;b&quot;</code>、heredoc/herestring、任意扩展名脚本（<code>python payload.txt</code>）、<code>python -c</code> 无害放行 / 有害拒绝</td></tr><tr><td><code>config-format.test.ts</code></td><td>14</td><td>新格式解析</td><td>顺序即优先级、<code>match:&quot;*&quot;</code>、无 path 的命令组、旧 <code>rules</code> 兼容、非法条目报错、<strong>精确路径不产生裸文件名 needle</strong>、<strong><code>shell_commands</code>/<code>cline_tools</code> 两个维度各自判定（shell 的 catch-all 不会误伤文件工具）</strong>、两维度都写具体列表 → 报错、旧 <code>commands</code> 与分组写法混用 → 报错</td></tr><tr><td><code>config.test.ts</code></td><td>6</td><td>配置加载</td><td>项目级覆盖全局、workspace=home 时<strong>不重复加载</strong>、解析失败 fail-closed、文件型 hook 的三种输出</td></tr><tr><td><code>decide.test.ts</code></td><td>7</td><td>判定合并</td><td>多文件读取里&quot;一个被拒就整体拒&quot;、按用户区分、命令+路径组合规则</td></tr><tr><td><code>engine.test.ts</code></td><td>9</td><td>shell 词法/语义</td><td>引号与转义、<code>cd</code> 追踪、重定向、<code>sh -c</code> 递归、<code>$(...)</code> 递归、整串被引号包住时重解析</td></tr><tr><td><code>readonly-path.test.ts</code></td><td>6</td><td>&quot;单文件只读&quot;配方</td><td>读放行 / 编辑拒 / 删除拒 / 重定向拒 / 同目录其它文件仍全禁 / <code>allow_auto_approve</code> 生效</td></tr></tbody></table></div>
 <p><strong>这些用例不是摆设</strong>，它们抓出过 10 个真实问题（已修）：</p>
 <ol><li>绝对路径没走 <code>path.normalize</code>（<code>/a//b///c</code> 匹配不上规则）</li><li>尾斜杠未剥离（<code>/a/b/</code> ≠ <code>/a/b</code>）</li><li>带空格的引号路径被当成&quot;散文&quot;丢弃</li><li>macOS NFD 文件名匹配不上 NFC 写的规则</li><li><code>~otheruser/x</code> 被当成 cwd 下的普通路径</li><li><code>workspace == home</code> 时同一个策略被加载两次</li><li><code>rm -f</code> 的 <code>-f</code> 被误当成 mvn 的 <code>--file</code></li><li><code>sudo</code> 被 shell 解包后 <code>argv[0]</code> 丢了 → <code>command:[&quot;sudo&quot;]</code> <strong>从来没生效</strong></li><li>扫描自己源码时 <code>&quot;permission-policy.json&quot;</code> 这个裸文件名误报</li><li><strong>heredoc 正文被当成普通参数</strong> —— <code>bash &lt;&lt;EOF … EOF</code> 能整段执行，而守卫什么都没看见（现已把 heredoc/herestring 当内联代码扫描）</li></ol>
 <hr>
@@ -145,14 +153,18 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 <h2 id="7-常见需求怎么做-配方">7. 常见需求怎么做（配方）</h2>
 <p><strong>① 让某个目录随便改、不弹窗</strong></p>
 <pre><code class="language-jsonc">{ &quot;id&quot;: &quot;my-project&quot;, &quot;path&quot;: &quot;~/my-project/**&quot;,
-  &quot;commands&quot;: [{ &quot;shell_command&quot;: &quot;*&quot;, &quot;cline_tools&quot;: &quot;*&quot;, &quot;decision&quot;: &quot;allow&quot; }] }</code></pre>
+  &quot;shell_commands&quot;: [{ &quot;match&quot;: &quot;*&quot;, &quot;decision&quot;: &quot;allow&quot; }],
+  &quot;cline_tools&quot;:    [{ &quot;match&quot;: &quot;*&quot;, &quot;decision&quot;: &quot;allow&quot; }] }</code></pre>
 <blockquote><p>放在 <code>paths</code> 数组<strong>靠后</strong>的位置，这样更严格的规则（凭据、系统目录）仍然优先。</p></blockquote>
 <p><strong>② 让某个文件只读（能看不能改不能删）</strong></p>
 <pre><code class="language-jsonc">{ &quot;id&quot;: &quot;ro-file&quot;, &quot;path&quot;: &quot;/path/to/file&quot;,
-  &quot;commands&quot;: [
-    { &quot;shell_command&quot;: &quot;*&quot;, &quot;cline_tools&quot;: [&quot;read_files&quot;], &quot;decision&quot;: &quot;allow&quot; },
-    { &quot;shell_command&quot;: [&quot;cat&quot;,&quot;head&quot;,&quot;tail&quot;,&quot;stat&quot;,&quot;ls&quot;,&quot;wc&quot;], &quot;cline_tools&quot;: &quot;*&quot;, &quot;decision&quot;: &quot;allow&quot; },
-    { &quot;shell_command&quot;: &quot;*&quot;, &quot;cline_tools&quot;: &quot;*&quot;, &quot;decision&quot;: &quot;deny&quot;, &quot;reason&quot;: &quot;只读文件&quot; }   // 兜底
+  &quot;shell_commands&quot;: [
+    { &quot;match&quot;: [&quot;cat&quot;,&quot;head&quot;,&quot;tail&quot;,&quot;stat&quot;,&quot;ls&quot;,&quot;wc&quot;], &quot;decision&quot;: &quot;allow&quot; },
+    { &quot;match&quot;: &quot;*&quot;, &quot;decision&quot;: &quot;deny&quot;, &quot;reason&quot;: &quot;只读文件&quot; }      // 命令兜底
+  ],
+  &quot;cline_tools&quot;: [
+    { &quot;match&quot;: [&quot;read_files&quot;], &quot;decision&quot;: &quot;allow&quot; },
+    { &quot;match&quot;: &quot;*&quot;, &quot;decision&quot;: &quot;deny&quot;, &quot;reason&quot;: &quot;只读文件&quot; }      // 工具兜底
   ] }</code></pre>
 <p><strong>③ 放开某程序的内联代码，但代码照样被扫</strong></p>
 <pre><code class="language-jsonc">&quot;deny_uninspectable&quot;: true,
@@ -162,12 +174,14 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 <blockquote><p>白名单越宽=信任越多。优先写具体命令（<code>&quot;mvn test&quot;</code>），别写裸 <code>&quot;mvn&quot;</code>。</p></blockquote>
 <p><strong>⑤ 只允许看目录、不许读内容</strong></p>
 <pre><code class="language-jsonc">{ &quot;id&quot;: &quot;dir-listing&quot;, &quot;path&quot;: &quot;~/.ssh&quot;,
-  &quot;commands&quot;: [{ &quot;shell_command&quot;: [&quot;ls&quot;,&quot;stat&quot;,&quot;file&quot;,&quot;du&quot;], &quot;cline_tools&quot;: &quot;*&quot;, &quot;decision&quot;: &quot;allow&quot; }] }</code></pre>
+  &quot;shell_commands&quot;: [{ &quot;match&quot;: [&quot;ls&quot;,&quot;stat&quot;,&quot;file&quot;,&quot;du&quot;], &quot;decision&quot;: &quot;allow&quot; }] }</code></pre>
+<blockquote><p>只写 <code>shell_commands</code> 就只约束命令；<code>read_files</code> 这类工具不受这条影响（仍由后续凭据组拒绝）。</p></blockquote>
 <p><strong>⑥ 给某个 MCP 工具加确认</strong></p>
 <pre><code class="language-jsonc">{ &quot;id&quot;: &quot;mcp-extra&quot;, &quot;path&quot;: &quot;**/prod/**&quot;,
-  &quot;commands&quot;: [{ &quot;shell_command&quot;: &quot;*&quot;, &quot;cline_tools&quot;: [&quot;mcp_filesystem_*&quot;], &quot;decision&quot;: &quot;ask&quot; }] }</code></pre>
+  &quot;cline_tools&quot;: [{ &quot;match&quot;: [&quot;mcp_filesystem_*&quot;], &quot;decision&quot;: &quot;ask&quot; }] }</code></pre>
 <p><strong>⑦ 按用户区分</strong>（host 注入的 email，模型改不了）</p>
-<pre><code class="language-jsonc">{ &quot;shell_command&quot;: [&quot;rm&quot;], &quot;cline_tools&quot;: &quot;*&quot;, &quot;user&quot;: [&quot;alice@corp.com&quot;], &quot;decision&quot;: &quot;allow&quot; }</code></pre>
+<pre><code class="language-jsonc">{ &quot;id&quot;: &quot;alice-rm&quot;, &quot;path&quot;: &quot;*&quot;,
+  &quot;shell_commands&quot;: [{ &quot;match&quot;: [&quot;rm&quot;], &quot;user&quot;: [&quot;alice@corp.com&quot;], &quot;decision&quot;: &quot;allow&quot; }] }</code></pre>
 <p><strong>⑧ 临时停用 / 恢复（立即生效，不用重启）</strong></p>
 <pre><code class="language-bash">mv ~/.cline/permission-policy.json ~/.cline/permission-policy.json.off   # 停用
 mv ~/.cline/permission-policy.json.off ~/.cline/permission-policy.json   # 恢复</code></pre>
@@ -194,7 +208,31 @@ tail -5 ~/.cline/permission-audit.jsonl
 diff -r ~/cline-permission-guard/src \
         ~/.cline/plugins/_installed/local/cline-permission-guard-*/package/src</code></pre>
 <p>不生效的 4 个常见原因：</p>
-<div class="table-wrap"><table><thead><tr><th>症状</th><th>原因</th><th>处理</th></tr></thead><tbody><tr><td>报错还是旧规则</td><td>插件代码没重载</td><td><strong>重启 Desktop</strong>（策略热加载，代码不热加载）</td></tr><tr><td>改了源码没反应</td><td>改的是仓库，Cline 跑的是 <code>_installed</code> 副本</td><td><code>cline plugin uninstall … &amp;&amp; cline plugin install …</code></td></tr><tr><td>全部 deny</td><td>策略 JSON 写坏（<code>on_config_error: deny_all</code>）</td><td><code>check.ts</code> 会显示解析错误；先改名停用</td></tr><tr><td>完全没反应</td><td>策略文件不在 <code>~/.cline</code>（或设了 <code>CLINE_DIR</code>）</td><td><code>check.ts</code> 第 1 节会打印实际目录</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>症状</th><th>原因</th><th>处理</th></tr></thead><tbody><tr><td>报错还是旧规则</td><td>插件代码没重载</td><td><strong>重启 Desktop</strong>（策略热加载，代码不热加载）</td></tr><tr><td>改了源码没反应</td><td>改的是仓库，Cline 跑的是 <code>_installed</code> 副本</td><td><code>cline plugin uninstall … &amp;&amp; cline plugin install …</code></td></tr><tr><td>全部 deny</td><td>策略 JSON 写坏（<code>on_config_error: deny_all</code>）</td><td><code>check.ts</code> 会显示解析错误；先改名停用</td></tr><tr><td>全部 deny，<strong>连改回策略都做不到</strong></td><td>live 策略用了运行中代码不认识的键 → 每条命令都被 <code>__config_error__</code> 拒</td><td>人工在终端 <code>cp</code> 备份回来；见 10.1</td></tr><tr><td>完全没反应</td><td>策略文件不在 <code>~/.cline</code>（或设了 <code>CLINE_DIR</code>）</td><td><code>check.ts</code> 第 1 节会打印实际目录</td></tr></tbody></table></div>
+<h3 id="10-1-换语法-换策略前-先看运行中的代码">10.1 换语法/换策略前，先看运行中的代码</h3>
+<p>策略文件是<strong>热加载</strong>的（保存后下一次调用就生效），但<strong>插件代码只在启动时加载</strong>。所以顺序只能是：</p>
+<pre><code>① 装新代码  →  ② 重启 Desktop  →  ③ 才把 live 策略换成新语法</code></pre>
+<p>反过来做会把自己锁死。真实踩过一次：live 策略换成了 <code>shell_commands</code> 新语法，而正在跑的是旧代码， 旧代码解析 14 个组全部报 <code>needs a non-empty &quot;commands&quot; array</code> → 触发 <code>on_config_error: deny_all</code> → <strong><code>read_files</code> / <code>editor</code> / <code>run_commands</code> 全被拒</strong>，模型连“把策略改回去”这一步都执行不了， 只能人工在终端 <code>cp</code> 备份回来。</p>
+<p>防呆工具（写入前先检查<strong>已安装插件</strong>认不认识目标 schema，不认识就拒绝写入，并自动备份旧策略）：</p>
+<pre><code class="language-bash">bun ~/cline-permission-guard/scripts/install-policy.ts /path/to/new-policy.json</code></pre>
+<h3 id="10-2-为什么-这条命令-会弹窗">10.2 为什么“这条命令”会弹窗</h3>
+<p>一次 <code>run_commands</code> 会被拆成多段（<code>&amp;&amp;</code>、<code>|</code>、<code>;</code>、<code>$(...)</code>），<strong>每一段各自判定</strong>：</p>
+<pre><code>cd /path/to/repo &amp;&amp; bun test -t 'split form' | grep -A 6 RULES | head -12
+   ↑ 路径规则命中          ↑ 工具链白名单           ↑ 没有路径参数！       ↑ 没有路径参数！
+                                                                              → 落到 defaults.decision = ask</code></pre>
+<p><code>src/decide.ts</code> 里所有“按 path 划组”的规则都要靠命令自带的路径参数来匹配：</p>
+<pre><code class="language-ts">if (hasPath) {
+    if (subject.paths.length === 0) return false;   // 命令没带路径 → 这类规则一律不命中
+}</code></pre>
+<p><code>grep -A 6 RULES</code>、<code>head -12</code> 这类<strong>纯管道过滤器</strong>不碰任何文件，于是没有任何规则能覆盖它们， 最后落到 <code>defaults.decision</code>（默认 <code>ask</code>）→ 弹窗。同理还有 <code>wc -l</code>、<code>sort</code>、<code>uniq</code>、<code>cut</code>、<code>tr</code>、<code>jq .</code>。</p>
+<p>三种处理方式：</p>
+<ol><li>接受弹窗（最保守，也最省事）；</li><li>在对应 path 组里给这些过滤器显式 allow（推荐，粒度可控）：</li></ol>
+<pre><code class="language-jsonc">{ &quot;id&quot;: &quot;pipe-filters-in-repo&quot;, &quot;path&quot;: &quot;~/cline-permission-guard&quot;,
+  &quot;shell_commands&quot;: [
+    { &quot;match&quot;: [&quot;grep&quot;,&quot;head&quot;,&quot;tail&quot;,&quot;wc&quot;,&quot;sort&quot;,&quot;uniq&quot;,&quot;cut&quot;,&quot;tr&quot;,&quot;sed&quot;,&quot;awk&quot;],
+      &quot;decision&quot;: &quot;allow&quot; }
+  ] }</code></pre>
+<ol><li>加进 <code>deep_command_allowlist</code>（全局放行，粒度更粗，影响所有路径）。</li></ol>
 <hr>
 <h2 id="附录-仓库结构">附录：仓库结构</h2>
 <pre><code>cline-permission-guard/
@@ -207,7 +245,8 @@ diff -r ~/cline-permission-guard/src \
 │   ├── verify-policy.ts     # 用真实策略跑固定场景
 │   ├── smoke.ts             # 插件返回值的冒烟测试
 │   ├── validate-policy.ts   # 校验策略文件能被引擎解析（CI 用）
-│   ├── migrate-policy.ts    # 旧键名 → 新键名（--write / --check，幂等）
+│   ├── install-policy.ts    # 写入 live 策略前检查&quot;运行中的插件认不认识这份语法&quot;
+│   ├── migrate-policy.ts    # 旧键名/旧结构 → 新写法（--write / --check，幂等）
 │   └── install-desktop.sh   # rsync 安装到 ~/.cline/plugins
 ├── src/
 │   ├── plugin.ts            # SDK 插件入口（beforeTool）

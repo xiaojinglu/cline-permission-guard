@@ -36,6 +36,8 @@ export interface Rule {
 	command?: string[];
 	/** Tool-name globs (`read_files`, `editor`, `run_commands`, `mcp_*`, `*`). */
 	tools?: string[];
+	/** 这条规则只作用于哪类主体（`shell_commands` / `cline_tools` 生成时使用）。 */
+	subjectKind?: "path" | "command";
 	/** Higher wins. Ties are broken by source (project config beats global) then by order. */
 	priority?: number;
 	/** Human readable reason, shown to the model when the rule denies. */

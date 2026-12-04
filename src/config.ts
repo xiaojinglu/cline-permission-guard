@@ -243,13 +243,28 @@ export function normalizePathGroups(
 		const pathPatterns = anyPath
 			? undefined
 			: rawPaths.map((pattern) => canonicalizePattern(pattern, { cwd, env }));
-		const entries = Array.isArray(group.commands) ? group.commands : [];
-		if (entries.length === 0) {
-			errors.push(`${file.path}: ${groupId} needs a non-empty "commands" array`);
+		const splitShell = Array.isArray(group.shell_commands)
+			? (group.shell_commands as unknown[])
+			: undefined;
+		const splitTools = Array.isArray(group.cline_tools)
+			? (group.cline_tools as unknown[])
+			: undefined;
+		const legacy = Array.isArray(group.commands)
+			? (group.commands as unknown[])
+			: [];
+
+		if ((splitShell || splitTools) && legacy.length > 0) {
+			errors.push(
+				`${file.path}: ${groupId} 不能同时使用 commands 与 shell_commands/cline_tools`,
+			);
 			return;
 		}
 
-		entries.forEach((rawEntry, entryIndex) => {
+		const emit = (
+			kind: "shell" | "tool" | "legacy",
+			rawEntry: unknown,
+			entryIndex: number,
+		): void => {
 			if (typeof rawEntry !== "object" || rawEntry === null) {
 				return;
 			}
@@ -265,23 +280,43 @@ export function normalizePathGroups(
 				return;
 			}
 
-			// 新键名优先，旧键名（command / tools）继续兼容；"*" 表示不约束该维度。
-			const shellCommands = normalizeMatchers(
-				entry.shell_command ?? entry.command ?? ANY,
-			);
-			const toolNames = normalizeMatchers(entry.cline_tools ?? entry.tools ?? ANY);
-			const users = toArray(entry.user);
+			// 每个条目只属于一个维度：shell 命令 或 Cline 工具。
+			// `"*"` 表示该维度不限；`match` 是新写法，其余为旧键名兼容。
+			let shellCommands: string[] | undefined;
+			let toolNames: string[] | undefined;
+			if (kind === "shell") {
+				shellCommands = normalizeMatchers(entry.match ?? entry.command ?? ANY);
+			} else if (kind === "tool") {
+				toolNames = normalizeMatchers(
+					entry.match ?? entry.tool ?? entry.tools ?? ANY,
+				);
+			} else {
+				shellCommands = normalizeMatchers(
+					entry.shell_command ?? entry.command ?? ANY,
+				);
+				toolNames = normalizeMatchers(entry.cline_tools ?? entry.tools ?? ANY);
+				if (shellCommands && toolNames) {
+					errors.push(
+						`${file.path}: ${groupId} entry #${entryIndex} 同时给了 shell_command 和 cline_tools 的具体列表 —— 这样的规则永远不会命中（文件工具走不到 command 分支），请拆成两条`,
+					);
+					return;
+				}
+			}
 
 			out.push({
 				id:
 					typeof entry.id === "string" && entry.id.length > 0
 						? entry.id
-						: `${groupId}[${entryIndex}]`,
+						: kind === "legacy"
+							? `${groupId}[${entryIndex}]`
+							: `${groupId}.${kind}[${entryIndex}]`,
 				decision: decision as Decision,
-				user: users,
+				user: toArray(entry.user),
 				path: pathPatterns,
 				command: shellCommands,
 				tools: toolNames,
+				subjectKind:
+					kind === "shell" ? "command" : kind === "tool" ? "path" : undefined,
 				// File order is the evaluation order.
 				priority: PATH_GROUP_BASE_PRIORITY - cursor,
 				reason: typeof entry.reason === "string" ? entry.reason : undefined,
@@ -295,7 +330,21 @@ export function normalizePathGroups(
 				order: cursor,
 			});
 			cursor += 1;
-		});
+		};
+
+		if (splitShell || splitTools) {
+			(splitShell ?? []).forEach((entry, index) => emit("shell", entry, index));
+			(splitTools ?? []).forEach((entry, index) => emit("tool", entry, index));
+			return;
+		}
+
+		if (legacy.length === 0) {
+			errors.push(
+				`${file.path}: ${groupId} 需要 "shell_commands" / "cline_tools"（或旧写法 "commands"）并且非空`,
+			);
+			return;
+		}
+		legacy.forEach((entry, index) => emit("legacy", entry, index));
 	});
 
 	return out;

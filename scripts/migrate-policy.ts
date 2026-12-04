@@ -13,6 +13,48 @@ import { resolve } from "node:path";
 
 type Json = Record<string, unknown>;
 
+/** `"*"` / 省略 / 空数组 -> undefined（表示该维度不限） */
+function normalize(value: unknown): string[] | undefined {
+	const list =
+		typeof value === "string"
+			? [value]
+			: Array.isArray(value)
+				? value.filter((entry): entry is string => typeof entry === "string")
+				: undefined;
+	if (!list || list.length === 0) return undefined;
+	if (list.some((entry) => entry === "*" || entry === "any")) return undefined;
+	return list;
+}
+
+function orderedGroup(group: Json): Json {
+	const out: Json = {};
+	for (const key of ["id", "path", "description"]) {
+		if (group[key] !== undefined) out[key] = group[key];
+	}
+	for (const key of ["shell_commands", "cline_tools"]) {
+		if (group[key] !== undefined) out[key] = group[key];
+	}
+	for (const [key, value] of Object.entries(group)) {
+		if (!(key in out)) out[key] = value;
+	}
+	return out;
+}
+
+function orderedEntry(entry: Json): Json {
+	const out: Json = {};
+	if (entry.id !== undefined) out.id = entry.id;
+	out.match = entry.match ?? "*";
+	if (entry.user !== undefined) out.user = entry.user;
+	out.decision = entry.decision;
+	for (const key of ["reason", "description"]) {
+		if (entry[key] !== undefined) out[key] = entry[key];
+	}
+	for (const [key, value] of Object.entries(entry)) {
+		if (!(key in out)) out[key] = value;
+	}
+	return out;
+}
+
 function isObject(value: unknown): value is Json {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -46,32 +88,75 @@ export function migratePolicy(document: Json): { document: Json; changes: string
 			group.path = "*";
 			changes.push(`paths[${groupIndex}]: 补 path: "*"`);
 		}
-		const entries = group.commands;
-		if (!Array.isArray(entries)) return group;
-		group.commands = entries.map((rawEntry, entryIndex) => {
-			if (!isObject(rawEntry)) return rawEntry;
-			const entry: Json = { ...rawEntry };
-			if ("command" in entry) {
-				entry.shell_command = entry.command;
-				delete entry.command;
-				changes.push(`paths[${groupIndex}].commands[${entryIndex}]: command -> shell_command`);
-			}
-			if ("tools" in entry) {
-				entry.cline_tools = entry.tools;
-				delete entry.tools;
-				changes.push(`paths[${groupIndex}].commands[${entryIndex}]: tools -> cline_tools`);
-			}
-			if (entry.shell_command === undefined) {
-				entry.shell_command = "*";
-				changes.push(`paths[${groupIndex}].commands[${entryIndex}]: 补 shell_command: "*"`);
-			}
-			if (entry.cline_tools === undefined) {
-				entry.cline_tools = "*";
-				changes.push(`paths[${groupIndex}].commands[${entryIndex}]: 补 cline_tools: "*"`);
-			}
-			return orderedEntry(entry);
-		});
-		return group;
+
+		// v2 `commands`（一条 entry = 命令 + 工具 + 一个 decision）
+		// -> v3 `shell_commands` / `cline_tools`（各自一条 decision）
+		const legacy = group.commands;
+		if (Array.isArray(legacy)) {
+			const shell: Json[] = [];
+			const tools: Json[] = [];
+			legacy.forEach((rawEntry, entryIndex) => {
+				if (!isObject(rawEntry)) return;
+				const at = `paths[${groupIndex}].commands[${entryIndex}]`;
+				const shellMatch = normalize(rawEntry.shell_command ?? rawEntry.command);
+				const toolMatch = normalize(rawEntry.cline_tools ?? rawEntry.tools);
+				const base: Json = { decision: rawEntry.decision };
+				if (rawEntry.user !== undefined) base.user = rawEntry.user;
+				if (rawEntry.reason !== undefined) base.reason = rawEntry.reason;
+				if (rawEntry.description !== undefined) {
+					base.description = rawEntry.description;
+				}
+				const shape = (match: string[] | undefined): Json => ({
+					match: match ?? "*",
+					...base,
+				});
+				if (shellMatch && toolMatch) {
+					shell.push(shape(shellMatch));
+					tools.push(shape(toolMatch));
+					changes.push(`${at}: 同时约束两个维度的死规则已拆成两条`);
+				} else if (shellMatch) {
+					shell.push(shape(shellMatch));
+					changes.push(`${at}: shell_command -> shell_commands[].match`);
+				} else if (toolMatch) {
+					tools.push(shape(toolMatch));
+					changes.push(`${at}: cline_tools -> cline_tools[].match`);
+				} else {
+					shell.push(shape(undefined));
+					tools.push(shape(undefined));
+					changes.push(`${at}: 两个维度都放开 -> 各自一条 match: "*"`);
+				}
+			});
+			delete group.commands;
+			if (shell.length > 0) group.shell_commands = shell;
+			if (tools.length > 0) group.cline_tools = tools;
+			return orderedGroup(group);
+		}
+
+		// 已经是 v3：把 entry 里的旧键名归一化
+		for (const key of ["shell_commands", "cline_tools"] as const) {
+			const entries = group[key];
+			if (!Array.isArray(entries)) continue;
+			group[key] = entries.map((rawEntry, entryIndex) => {
+				if (!isObject(rawEntry)) return rawEntry;
+				const entry: Json = { ...rawEntry };
+				if ("command" in entry) {
+					entry.match = entry.command;
+					delete entry.command;
+					changes.push(`paths[${groupIndex}].${key}[${entryIndex}]: command -> match`);
+				}
+				if ("tool" in entry) {
+					entry.match = entry.tool;
+					delete entry.tool;
+					changes.push(`paths[${groupIndex}].${key}[${entryIndex}]: tool -> match`);
+				}
+				if (entry.match === undefined) {
+					entry.match = "*";
+					changes.push(`paths[${groupIndex}].${key}[${entryIndex}]: 补 match: "*"`);
+				}
+				return orderedEntry(entry);
+			});
+		}
+		return orderedGroup(group);
 	});
 	return { document, changes };
 }

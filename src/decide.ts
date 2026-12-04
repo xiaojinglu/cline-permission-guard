@@ -208,6 +208,12 @@ function ruleMatches(
 	const hasCommand =
 		Array.isArray(commandPatterns) && commandPatterns.length > 0;
 
+	// `shell_commands` / `cline_tools` 生成的规则只在各自维度生效：
+	// 否则 `match: "*"` 归一化成"无约束"后会连另一维度也吃掉。
+	if (rule.subjectKind && rule.subjectKind !== subject.kind) {
+		return false;
+	}
+
 	if (subject.kind === "path") {
 		if (hasCommand) {
 			return false;

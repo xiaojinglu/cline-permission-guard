@@ -134,33 +134,47 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 
 ## 4. `paths`：唯一需要你日常维护的部分
 
-**path 在前，命令在后；数组顺序就是优先级**（从上往下第一个命中的生效）。
+**path 在前，然后两个维度各自管自己的权限；数组顺序就是优先级**（从上往下第一个命中的生效）。
 
 ```jsonc
 {
-  "id": "test-key",                                        // 可选，会出现在报错和审计里
-  "path": "~/.ssh/test_rsa",                               // 必写；"*" = 不限路径
-  "description": "测试私钥：只读",                           // 可选，写给人看
-  "commands": [
-    { "shell_command": "*", "cline_tools": ["read_files"], "decision": "allow" },   // ① 读类工具
-    { "shell_command": ["cat","head","stat"], "cline_tools": "*", "decision": "allow" }, // ② 只读命令
-    { "shell_command": "*", "cline_tools": "*", "decision": "deny", "reason": "只读文件" } // ③ 兜底
+  "id": "test-key",                          // 可选，会出现在报错和审计里
+  "path": "~/.ssh/test_rsa",                 // 必写；"*" = 不限路径
+  "description": "测试私钥：只读",             // 可选，写给人看
+  "shell_commands": [                        // ① shell 命令（run_commands）→ 权限
+    { "match": ["cat","head","stat"], "decision": "allow" },
+    { "match": "*", "decision": "deny", "reason": "只读文件" }
+  ],
+  "cline_tools": [                           // ② Cline 工具（read_files/editor/…）→ 权限
+    { "match": ["read_files"], "decision": "allow" },
+    { "match": "*", "decision": "deny", "reason": "只读文件" }
   ]
 }
 ```
 
+**为什么拆成两组**：一条规则只能落在一种主体上 —— `read_files` 产生“文件主体”，
+`run_commands` 产生“命令主体”。旧写法把两个维度塞进一条 entry 共用一个 `decision`，后果是：
+
+- 两个都写具体列表 → **死规则**：文件主体根本走不到 command 分支，命令主体的工具名又永远不是
+  `read_files`，所以这条规则命中不了任何调用，而且不报错；
+- 一个写具体列表、另一个写 `"*"` → 那个 `"*"` 只是占位，没有任何语义。
+
+现在每个维度一条自己的 `decision`，写错了在加载期就报错，而不是静默失效。
+
 | 写法 | 含义 |
 |---|---|
 | `"path": "~/.ssh/**"` | 路径（`~` 与 glob 都支持）；`"path": "*"` = 不限路径 |
-| `"shell_command": ["rm","mv"]` | shell 命令：program 名 / argv 前缀（`"git status"`）/ `/正则/`；`"*"` = 任意命令 |
-| `"cline_tools": ["editor"]` | Cline 工具名：`read_files`、`editor`、`apply_patch`、`mcp_*`；`"*"` = 任意工具 |
-| 两者都是 `"*"` | 该 path 下的**任何**操作 |
-| `"path": "*"` + `shell_command` | 不限路径，只按命令匹配（例：`sudo` 一律拒） |
+| `"shell_commands": [{ "match": [...] }]` | shell 命令：program 名 / argv 前缀（`"git status"`）/ `/正则/`；`"match": "*"` = 任意命令 |
+| `"cline_tools": [{ "match": [...] }]` | Cline 工具名：`read_files`、`editor`、`apply_patch`、`mcp_*`；`"match": "*"` = 任意工具 |
+| 两组各有一条 `"match": "*"` | 该 path 下的**任何**操作 |
+| 只写 `"path": "*"` + `shell_commands` | 不限路径，只按命令匹配（例：`sudo` 一律拒） |
+| 只写 `cline_tools`、不写 `shell_commands` | 只约束工具，shell 命令不归这条管 |
 | `user: ["a@b.com"]` | 再加一维：只对某用户生效（宿主注入的 email/distinctId，模型改不了） |
 | `reason` | deny 时回给模型的说明 |
 
-> 三个维度**都建议显式写**：能写 `"*"` 就别省略（省略虽然等价于 `*`，但读起来要靠猜）。
-> 旧键名 `command` / `tools` 仍然兼容，新配置请用 `shell_command` / `cline_tools`。
+> 旧写法继续可读（`commands` + `shell_command` / `cline_tools` / `command` / `tools`），
+> 但**同一组里不能两种写法混用**，而且两个维度都给具体列表会直接报错（就是上面那条死规则）。
+> 迁移插件：`bun scripts/migrate-policy.ts`（读旧的、吐新的）。
 
 ### 4.1 你当前这 14 组，逐条读懂
 
@@ -186,7 +200,7 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 
 ---
 
-## 5. 测试用例说明（8 个文件 / 共 109 例）
+## 5. 测试用例说明（8 个文件 / 共 118 例）
 
 ```bash
 bun test                                  # 全部
@@ -198,8 +212,8 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 |---|---|---|---|
 | `paths.test.ts` | 23 | 路径"真值"计算 | `~`/`$HOME` 展开、未知变量标 unresolvable、`..`、重复与尾斜杠、不存在文件的尾部、**软链解析到真实目标**、`/tmp`↔`/private/tmp`、NFD→NFC、glob 语义、目录包含判断 |
 | `extract-paths.test.ts` | 15 | 各工具怎么抽路径 | `read_files` 六种入参形态、`editor`、`apply_patch` 四种 header（含 `*** Move to:`）、`run_commands` 四种形态、`cd /etc && cat passwd`、重定向目标、`rm -rf secrets/*` 的 glob 展开、MCP 通用键抽取 |
-| `script-scan.test.ts` | 35 | **内容扫描**（核心） | 脚本删 key、`sh deploy.sh`、环境变量携带路径、`python -m`、`find -exec`/`xargs`、二进制 `./tool`、无扩展名 `#!` 脚本、`java Evil.java`、`pom.xml`、`.git/hooks`、传递闭包 `stage1.py→evil.py`、数据驱动 `.read_text()`、拆字符串 `"a"+"b"`、heredoc/herestring、任意扩展名脚本（`python payload.txt`）、`python -c` 无害放行 / 有害拒绝 |
-| `config-format.test.ts` | 8 | 新格式解析 | 顺序即优先级、`command:"*"`、无 path 的命令组、旧 `rules` 兼容、非法条目报错、**精确路径不产生裸文件名 needle** |
+| `script-scan.test.ts` | 38 | **内容扫描**（核心） | 脚本删 key、`sh deploy.sh`、环境变量携带路径、`python -m`、`find -exec`/`xargs`、二进制 `./tool`、无扩展名 `#!` 脚本、`java Evil.java`、`pom.xml`、`.git/hooks`、传递闭包 `stage1.py→evil.py`、数据驱动 `.read_text()`、拆字符串 `"a"+"b"`、heredoc/herestring、任意扩展名脚本（`python payload.txt`）、`python -c` 无害放行 / 有害拒绝 |
+| `config-format.test.ts` | 14 | 新格式解析 | 顺序即优先级、`match:"*"`、无 path 的命令组、旧 `rules` 兼容、非法条目报错、**精确路径不产生裸文件名 needle**、**`shell_commands`/`cline_tools` 两个维度各自判定（shell 的 catch-all 不会误伤文件工具）**、两维度都写具体列表 → 报错、旧 `commands` 与分组写法混用 → 报错 |
 | `config.test.ts` | 6 | 配置加载 | 项目级覆盖全局、workspace=home 时**不重复加载**、解析失败 fail-closed、文件型 hook 的三种输出 |
 | `decide.test.ts` | 7 | 判定合并 | 多文件读取里"一个被拒就整体拒"、按用户区分、命令+路径组合规则 |
 | `engine.test.ts` | 9 | shell 词法/语义 | 引号与转义、`cd` 追踪、重定向、`sh -c` 递归、`$(...)` 递归、整串被引号包住时重解析 |
@@ -254,17 +268,21 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 **① 让某个目录随便改、不弹窗**
 ```jsonc
 { "id": "my-project", "path": "~/my-project/**",
-  "commands": [{ "shell_command": "*", "cline_tools": "*", "decision": "allow" }] }
+  "shell_commands": [{ "match": "*", "decision": "allow" }],
+  "cline_tools":    [{ "match": "*", "decision": "allow" }] }
 ```
 > 放在 `paths` 数组**靠后**的位置，这样更严格的规则（凭据、系统目录）仍然优先。
 
 **② 让某个文件只读（能看不能改不能删）**
 ```jsonc
 { "id": "ro-file", "path": "/path/to/file",
-  "commands": [
-    { "shell_command": "*", "cline_tools": ["read_files"], "decision": "allow" },
-    { "shell_command": ["cat","head","tail","stat","ls","wc"], "cline_tools": "*", "decision": "allow" },
-    { "shell_command": "*", "cline_tools": "*", "decision": "deny", "reason": "只读文件" }   // 兜底
+  "shell_commands": [
+    { "match": ["cat","head","tail","stat","ls","wc"], "decision": "allow" },
+    { "match": "*", "decision": "deny", "reason": "只读文件" }      // 命令兜底
+  ],
+  "cline_tools": [
+    { "match": ["read_files"], "decision": "allow" },
+    { "match": "*", "decision": "deny", "reason": "只读文件" }      // 工具兜底
   ] }
 ```
 
@@ -283,18 +301,20 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 **⑤ 只允许看目录、不许读内容**
 ```jsonc
 { "id": "dir-listing", "path": "~/.ssh",
-  "commands": [{ "shell_command": ["ls","stat","file","du"], "cline_tools": "*", "decision": "allow" }] }
+  "shell_commands": [{ "match": ["ls","stat","file","du"], "decision": "allow" }] }
 ```
+> 只写 `shell_commands` 就只约束命令；`read_files` 这类工具不受这条影响（仍由后续凭据组拒绝）。
 
 **⑥ 给某个 MCP 工具加确认**
 ```jsonc
 { "id": "mcp-extra", "path": "**/prod/**",
-  "commands": [{ "shell_command": "*", "cline_tools": ["mcp_filesystem_*"], "decision": "ask" }] }
+  "cline_tools": [{ "match": ["mcp_filesystem_*"], "decision": "ask" }] }
 ```
 
 **⑦ 按用户区分**（host 注入的 email，模型改不了）
 ```jsonc
-{ "shell_command": ["rm"], "cline_tools": "*", "user": ["alice@corp.com"], "decision": "allow" }
+{ "id": "alice-rm", "path": "*",
+  "shell_commands": [{ "match": ["rm"], "user": ["alice@corp.com"], "decision": "allow" }] }
 ```
 
 **⑧ 临时停用 / 恢复（立即生效，不用重启）**
@@ -360,7 +380,63 @@ diff -r ~/cline-permission-guard/src \
 | 报错还是旧规则 | 插件代码没重载 | **重启 Desktop**（策略热加载，代码不热加载） |
 | 改了源码没反应 | 改的是仓库，Cline 跑的是 `_installed` 副本 | `cline plugin uninstall … && cline plugin install …` |
 | 全部 deny | 策略 JSON 写坏（`on_config_error: deny_all`） | `check.ts` 会显示解析错误；先改名停用 |
+| 全部 deny，**连改回策略都做不到** | live 策略用了运行中代码不认识的键 → 每条命令都被 `__config_error__` 拒 | 人工在终端 `cp` 备份回来；见 10.1 |
 | 完全没反应 | 策略文件不在 `~/.cline`（或设了 `CLINE_DIR`） | `check.ts` 第 1 节会打印实际目录 |
+
+### 10.1 换语法/换策略前，先看运行中的代码
+
+策略文件是**热加载**的（保存后下一次调用就生效），但**插件代码只在启动时加载**。所以顺序只能是：
+
+```
+① 装新代码  →  ② 重启 Desktop  →  ③ 才把 live 策略换成新语法
+```
+
+反过来做会把自己锁死。真实踩过一次：live 策略换成了 `shell_commands` 新语法，而正在跑的是旧代码，
+旧代码解析 14 个组全部报 `needs a non-empty "commands" array` → 触发 `on_config_error: deny_all` →
+**`read_files` / `editor` / `run_commands` 全被拒**，模型连“把策略改回去”这一步都执行不了，
+只能人工在终端 `cp` 备份回来。
+
+防呆工具（写入前先检查**已安装插件**认不认识目标 schema，不认识就拒绝写入，并自动备份旧策略）：
+
+```bash
+bun ~/cline-permission-guard/scripts/install-policy.ts /path/to/new-policy.json
+```
+
+### 10.2 为什么“这条命令”会弹窗
+
+一次 `run_commands` 会被拆成多段（`&&`、`|`、`;`、`$(...)`），**每一段各自判定**：
+
+```
+cd /path/to/repo && bun test -t 'split form' | grep -A 6 RULES | head -12
+   ↑ 路径规则命中          ↑ 工具链白名单           ↑ 没有路径参数！       ↑ 没有路径参数！
+                                                                              → 落到 defaults.decision = ask
+```
+
+`src/decide.ts` 里所有“按 path 划组”的规则都要靠命令自带的路径参数来匹配：
+
+```ts
+if (hasPath) {
+    if (subject.paths.length === 0) return false;   // 命令没带路径 → 这类规则一律不命中
+}
+```
+
+`grep -A 6 RULES`、`head -12` 这类**纯管道过滤器**不碰任何文件，于是没有任何规则能覆盖它们，
+最后落到 `defaults.decision`（默认 `ask`）→ 弹窗。同理还有 `wc -l`、`sort`、`uniq`、`cut`、`tr`、`jq .`。
+
+三种处理方式：
+
+1. 接受弹窗（最保守，也最省事）；
+2. 在对应 path 组里给这些过滤器显式 allow（推荐，粒度可控）：
+
+```jsonc
+{ "id": "pipe-filters-in-repo", "path": "~/cline-permission-guard",
+  "shell_commands": [
+    { "match": ["grep","head","tail","wc","sort","uniq","cut","tr","sed","awk"],
+      "decision": "allow" }
+  ] }
+```
+
+3. 加进 `deep_command_allowlist`（全局放行，粒度更粗，影响所有路径）。
 
 ---
 
@@ -377,7 +453,8 @@ cline-permission-guard/
 │   ├── verify-policy.ts     # 用真实策略跑固定场景
 │   ├── smoke.ts             # 插件返回值的冒烟测试
 │   ├── validate-policy.ts   # 校验策略文件能被引擎解析（CI 用）
-│   ├── migrate-policy.ts    # 旧键名 → 新键名（--write / --check，幂等）
+│   ├── install-policy.ts    # 写入 live 策略前检查"运行中的插件认不认识这份语法"
+│   ├── migrate-policy.ts    # 旧键名/旧结构 → 新写法（--write / --check，幂等）
 │   └── install-desktop.sh   # rsync 安装到 ~/.cline/plugins
 ├── src/
 │   ├── plugin.ts            # SDK 插件入口（beforeTool）
