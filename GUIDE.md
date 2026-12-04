@@ -162,7 +162,7 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 > 三个维度**都建议显式写**：能写 `"*"` 就别省略（省略虽然等价于 `*`，但读起来要靠猜）。
 > 旧键名 `command` / `tools` 仍然兼容，新配置请用 `shell_command` / `cline_tools`。
 
-### 4.1 你当前这 12 组，逐条读懂
+### 4.1 你当前这 14 组，逐条读懂
 
 | # | id | path | 效果 |
 |---|---|---|---|
@@ -174,10 +174,12 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 | 6 | `git-hooks` | `**/.git/hooks/**` | 拒：hook 会在 commit/push 时执行任意代码 |
 | 7 | `system-dirs` | `/etc/**`、`/usr/**`、`/System/**`、`/Library/**` | `rm/mv/chmod/chown/dd/truncate` 拒 |
 | 8 | `user-dirs` | `~/Documents/**`、`~/Desktop/**`、`~/Downloads/**` | 往这些地方写（`cp/mv/tee/install/ln`）先问 |
-| 9 | `prod` | `**/prod/**`、`**/production/**` | 一律先问 |
-| 10 | `privilege-escalation` | *(无 path)* | `sudo` / `doas` / `sh -c` 一律拒 |
-| 11 | `git-writes` | *(无 path)* | `git push/reset/rebase` 先问 |
-| 12 | `guard-repo` | `…/cline-permission-guard/**` | 本仓库读/写/删全放行（**放最后**，作为该目录的默认） |
+| 9 | `dev-toolchain-allow` | `*` | 构建/依赖类命令（`bun`/`npm`/`yarn`/`make`/`go`/`cargo`/`pip`…）一律 allow，不弹窗 |
+| 10 | `guard-repo-allow` | `…/cline-permission-guard`、`…/cline-permission-guard/**` | 仓库内读/写/删（含 `prod/`）全放行；`.env`/`*.pem` 仍由第 5 组拒 |
+| 11 | `prod` | `**/prod/**`、`**/production/**` | 仓库**外**的生产配置一律先问 |
+| 12 | `privilege-escalation` | `*` | `sudo` / `doas` / `sh -c` 一律拒 |
+| 13 | `git-writes` | `*` | `git push/reset/rebase` 先问 |
+| 14 | `guard-repo` | `…/cline-permission-guard/**` | 兜底：仓库内全放行（与第 10 组重叠，作为最后默认） |
 
 > **为什么这个顺序**：path 规则是"先命中先赢"，所以**精确放行必须排在宽泛拒绝前面**。
 > 例：`test-key`（放行读）在 `credentials`（全拒）之前；`ssh-dir-listing`（放行列目录）也在它之前。

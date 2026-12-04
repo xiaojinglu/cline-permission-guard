@@ -23,11 +23,20 @@
 		"mvnw",
 		"gradle",
 		"gradlew",
-		"bun test",
-		"bun scripts/check.ts",
-		"bun scripts/verify-policy.ts",
-		"bun scripts/smoke.ts",
-		"bun scripts/build-doc.ts"
+		"bun",
+		"npm",
+		"npx",
+		"pnpm",
+		"yarn",
+		"make",
+		"cmake",
+		"go",
+		"cargo",
+		"rustc",
+		"gcc",
+		"clang",
+		"pip",
+		"pip3"
 	],
 	"scan_ignore": [
 		"/Users/xiaojing/cline-permission-guard/scripts/verify-policy.ts",
@@ -123,6 +132,30 @@
 			"commands": [
 				{ "command": ["cp", "mv", "tee", "install", "ln"], "decision": "ask" }
 			]
+		},
+		{
+			"id": "dev-toolchain-allow",
+			"path": "*",
+			"description": "构建/依赖类命令：一律 allow，不弹窗（deny_deep_commands 白名单的配套；注意 npm/bun 会执行 package.json 里的脚本）",
+			"commands": [
+				{
+					"command": [
+						"bun", "npm", "npx", "pnpm", "yarn",
+						"make", "cmake", "go", "cargo", "rustc", "gcc", "clang",
+						"pip", "pip3", "mvn", "mvnw", "gradle", "gradlew", "javac"
+					],
+					"decision": "allow"
+				}
+			]
+		},
+		{
+			"id": "guard-repo-allow",
+			"path": [
+				"/Users/xiaojing/cline-permission-guard",
+				"/Users/xiaojing/cline-permission-guard/**"
+			],
+			"description": "本插件仓库：目录内读/写/删一律 allow，不弹窗（凭据文件与 .git/hooks 仍由前面的规则拦）",
+			"commands": [{ "decision": "allow" }]
 		},
 		{
 			"id": "prod",
