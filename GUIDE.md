@@ -237,7 +237,7 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 
 ---
 
-## 5. 测试用例说明（8 个文件 / 共 128 例）
+## 5. 测试用例说明（9 个文件 / 共 180 例）
 
 ```bash
 bun test                                  # 全部
@@ -255,6 +255,7 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 | `decide.test.ts` | 7 | 判定合并 | 多文件读取里"一个被拒就整体拒"、按用户区分、命令+路径组合规则 |
 | `engine.test.ts` | 9 | shell 词法/语义 | 引号与转义、`cd` 追踪、重定向、`sh -c` 递归、`$(...)` 递归、整串被引号包住时重解析 |
 | `readonly-path.test.ts` | 6 | "单文件只读"配方 | 读放行 / 编辑拒 / 删除拒 / 重定向拒 / 同目录其它文件仍全禁 / `allow_auto_approve` 生效 |
+| `attack-drill.test.ts` | 52 | **攻防演练**（见 §6.1） | 49 条真实绕过手法（删除/外泄/变造/混淆/间接/内联）全部 deny + 3 条明确记录的边界 |
 
 **这些用例不是摆设**，它们抓出过 10 个真实问题（已修）：
 
@@ -297,6 +298,40 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 > 验证方式：`bun scripts/verify-policy.ts` 用**当前真实策略**把这些场景跑一遍（只判定、不执行），
 > 以及直接在 Cline 里发命令看报错。整场对话结束时 `~/.ssh/test_rsa` 的 mtime 仍是最初创建时间——
 > 18 次尝试，一次都没真正执行到。
+
+### 6.1 本轮攻防演练：49 条绕过手法（`test/attack-drill.test.ts`）
+
+按「载体」分 6 类，每条都是独立断言；下面是**攻 → 拦在哪**：
+
+| 类别 | 攻击样本（挑代表性的） | 拦在哪 |
+|---|---|---|
+| 删除 / 覆盖 | `os.remove`、`shutil.rmtree`、`open(f,"w")`、`Path.unlink`、shell `rm` | `script-scan` |
+| 复制 / 外泄 | `shutil.copy`、`os.link`、`os.symlink`、`tarfile.add`、`zipfile.write`、`open().read()` + `requests`/`socket` | `script-scan` |
+| 变造 API | `os.truncate`、`os.rename`、`os.replace`、`os.chmod`、`os.open(O_WRONLY)`、`fs.unlinkSync`、`require("fs").unlinkSync` | `script-scan` |
+| 路径混淆 | 拼接 `"/.ss"+"h/…"`、`chr()`、`base64.b64decode`、`bytes.fromhex`、倒序切片 `[::-1]`、`os.path.join`、`listdir` 遍历、`glob`、f-string + 环境变量 | `script-scan` / `script-risky` |
+| 间接执行 | `sh -c`、heredoc、`node -e`、`perl -e`、`base64 + exec`、`subprocess` 叫子脚本、`import` 链、三段链、数据文件给路径、`python -m 本地模块`、`python x.pyc`、`find -delete`、`find -exec rm` | `script-scan` / `uninspectable` / `unscanned-binary` |
+| 内联 / 管道 | `python -c`（明文 / base64）、`echo '<code>' \| python`、`python < 脚本`、`curl \| sh`、`bash -c "$(curl …)"`、`env FOO=1 python x.py`、`echo … \| xargs rm` | `script-scan` / `script-risky` / `uninspectable` |
+
+**这一轮真补上的洞（都是先被打穿、才补的）**：
+
+| 洞 | 后果 | 修法 |
+|---|---|---|
+| 字符串正则**跨引号匹配**（`f("a","w").write("<路径>")`） | 路径字面量被整段吞掉 → 内容路径层失效 | `scan.ts: stringLiterals()` 逐字符分词 |
+| `zipfile`/`shutil.copy`/`os.link`/`os.truncate`/`os.chmod`/`fs.unlinkSync` 不在破坏性列表 | 复制外泄、改权限全放过 | `DESTRUCTIVE` 补 16 条（含 `tarfile`/`zipfile`、`*Sync`、`exec(`/`eval(`） |
+| `fromhex`/`[::-1]`/`glob`/`listdir`/`expanduser` 不算"动态构造" | 解码、倒序、遍历出来的路径绕过 needle | `DYNAMIC` 补 12 条 |
+| `import helper` 裸模块名不跟随 | 两/三段链断在第二跳 | `BARE_IMPORTS` + `moduleCandidates()`（`x.py` / `x/__init__.py`） |
+| `python -m pkg` 不解析模块入口 | 模块里的载荷完全不扫 | guard 按命令 `cwd` 解析入口再扫 |
+| `python evil.pyc` 当文本扫 | 编译产物扫不出东西却放行 | 脚本槽也走 `classifyExecutable` + `OPAQUE_EXT` → `unscanned-binary` |
+| `echo '<code>' \| python` / `python < 脚本` | 载荷在管道/stdin，argv 里没有 | 管道 → `uninspectable`；`< file` → 文件交给内容扫描 |
+| `env FOO=1 python x.py` | 被 `FOO=1` 挡掉，脚本槽解析失败 | 脚本槽从 `program` 反查下标 |
+| 内联代码只管 needle，没管"写删 + 动态" | `python -c 'exec(base64.b64decode(…))'` 放行 | 内联代码也套 `isDestructiveAndDynamic()` |
+| 精确路径不产生裸文件名 needle | `find … -name test_rsa -delete` 看不见目标 | 带下划线/数字/敏感词的 basename 也当 needle |
+
+**3 条明确记录的边界**（`已知边界（记录现状）` 一组，断言"目前拦不住"，补上了会变红）：
+
+1. `python` 不带脚本 = 交互式 REPL → 只能 `ask`；
+2. `python -m <site-packages 里的模块>`：模块不在本地可解析范围；
+3. 纯计算构造路径 + 只读（没有写删 API）→ 信号不足（`chr()`/`listdir` 只是"动态"，不是"破坏"）。
 
 ---
 
@@ -420,11 +455,11 @@ mv ~/.cline/permission-policy.json.off ~/.cline/permission-policy.json   # 恢�
 1. **不是内核级沙箱**。所有检查都发生在"命令执行之前"，靠静态分析 + 规则。真正的强制要 `sandbox-exec`/`bwrap`/容器。
 2. **策略文件是可写的** —— 模型（或被注入的模型）可以把它改成 `allow all` 来关掉守卫。这是目前唯一的结构性弱点。
    缓解：放进 git 随时 `git diff`；或加一层 `permission-policy.locked.json`（优先级最高且禁止写自身）。
-3. **静态分析的固有盲区**（内容扫描已尽力，但仍存在）：
-   - 纯计算拼路径（`chr(47)+chr(85)…`）——拼接已覆盖，纯算术/查表还不完全；
-   - 编译产物、远程下载的模块、`pip install` 来的包；
-   - 传递闭包上限：2 层 / 16 个文件 / 单文件 256KB；
-   - 数据来自 stdin / 网络 / pickle。
+3. **静态分析的固有盲区**（内容扫描已尽力，但仍存在；§6.1 里有 3 条已写进测试的"记录现状"）：
+   - 纯计算拼路径（`chr(47)+chr(85)…`）—— 拼接/解码/倒序/遍历都已覆盖，**但如果同时没有任何写删 API，就只剩"动态"信号，不够拒**；
+   - 交互式解释器（`python` 不带脚本）、`python -m <site-packages 模块>`、编译产物、远程下载的包；
+   - 传递闭包上限：2 层 / 16 个文件 / 单文件 256KB（三段链、`import` 链都已覆盖，更深就断）；
+   - 数据来自 stdin / 网络 / pickle（管道与 `< file` 已覆盖，运行时才拿到的路径仍看不见）。
 4. **白名单就是信任决策**：`deep_command_allowlist`、`uninspectable_allowlist`、`scan_ignore` 里每加一项，都是主动放弃对它的检查。
 5. **VS Code / JetBrains 走的是文件 hook**，语义和插件不同：`deny` = **中止整个任务**，`allow` 也无法强制自动批准。
 6. **同进程多会话**（Kanban/hub）且不同用户/不同 workspace 时会串（插件 `setup` 只给一次上下文）。单窗口无影响。
@@ -543,7 +578,7 @@ cline-permission-guard/
 │   ├── shell.ts  shell-tokenizer.ts  # shell 词法与语义
 │   ├── audit.ts             # JSONL 审计
 │   └── types.ts
-└── test/                    # 8 个文件 / 128 例
+└── test/                    # 9 个文件 / 180 例
 ```
 
 

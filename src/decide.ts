@@ -60,6 +60,21 @@ export function deriveNeedles(policy: Policy): string[] {
 				needles.add(lastTwo);
 			}
 			const base = segments.at(-1);
+			// 精确路径规则的裸文件名：`test_rsa` / `id_rsa` / `prod.key` 这种名字
+			// 出现在脚本里往往就是"要用它"。为避免 `README.md` 之类泛名误伤，
+			// 要求"够长 + 带下划线/数字/敏感词"。
+			if (
+				!hasGlob &&
+				base &&
+				base.length >= 6 &&
+				(base.includes("_") ||
+					/\d/.test(base) ||
+					/(?:secret|token|credential|passwd|password|id_rsa|id_ed25519|keystore|\.pem$|\.key$|\.p12$)/i.test(
+						base,
+					))
+			) {
+				needles.add(base);
+			}
 			if (hasGlob && base && base.length >= 4 && base.startsWith(".")) {
 				// 只保留 `.env` / `.ssh` 这类点开头的前缀；`Desktop` / `prod` 这种
 				// 目录名太泛（代码里随便一句注释就会命中），精确匹配交给

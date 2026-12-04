@@ -60,6 +60,24 @@ const DESTRUCTIVE = [
 	/\bshell\s*\(/,
 	// git aliases are shell commands when they start with `!`
 	/=\s*!\s*\w/,
+	// ── 攻防演练后补齐：改内容 / 改权限 / 改位置 ──────────────────────────
+	/\bos\.(?:truncate|rename|replace|link|symlink|chmod|lchmod|chown|lchown|sendfile|utime|mknod|removexattr|setxattr)\s*\(/,
+	/\bos\.open\s*\([^)]*O_(?:WRONLY|RDWR|CREAT|TRUNC|APPEND)/,
+	/\.(?:unlink|rmdir|rename|chmod|truncate|write_text|write_bytes|symlink_to|hardlink_to|touch)\s*\(/,
+	/\bshutil\.(?:copy\w*|move|make_archive)\s*\(/,
+	/\b(?:tarfile|zipfile|pyzipper)\b/,
+	// node 的 *Sync 改名后不再命中 `fs.unlink(` 这类字面量
+	/\b(?:unlink|rm|rmdir|writeFile|appendFile|rename|copyFile|truncate|chmod|chown|mkdtemp|cp)Sync\s*\(/,
+	/\bcreateWriteStream\s*\(/,
+	/\bfs\.promises\b/,
+	// 代码执行等价于写删：载荷是字符串，静态看不见
+	/(?<![\w.])exec\s*\(/,
+	/(?<![\w.])eval\s*\(/,
+	/\bnew\s+Function\s*\(/,
+	/\bos\.(?:system|popen)\s*\(/,
+	// find 的删除 / 执行形态
+	/-delete\b/,
+	/-exec\s+[^;\s]*(?:rm|shred|unlink|truncate)\b/,
 ];
 
 /** Constructs that can synthesise a path at runtime. */
@@ -101,6 +119,19 @@ const DYNAMIC = [
 	/\bpath\.sep\b/,
 	/\b(?:binascii|zlib\.decompress|marshal\.loads|pickle\.loads|ctypes)\b/,
 	/\bdecode\s*\(\s*["']/,
+	// ── 攻防演练后补齐：更多「路径来自数据 / 解码 / 遍历」的信号 ────────────
+	/\[::-1\]/,
+	/\.fromhex\s*\(/,
+	/\bunhexlify\b/,
+	/\bint\s*\([^)]*,\s*16\s*\)/,
+	/\bexpanduser\b/,
+	/\bos\.(?:listdir|walk|scandir)\b/,
+	/\bglob\b/,
+	/\.glob\s*\(/,
+	/\b(?:socket|urlopen|http\.client|requests)\b/,
+	/\.encode\s*\(/,
+	/\.decode\s*\(/,
+	/\bos\.path\.expandvars\b/,
 ];
 
 /** Local module references, used to follow imports one or two levels deep. */
@@ -110,6 +141,24 @@ const LOCAL_IMPORTS = [
 	/\bfrom\s+["'](\.{1,2}\/[^"']+)["']/,
 	/^\s*import\s+(?:[\w*{},\s]+\s+from\s+)?["'](\.{1,2}\/[^"']+)["']/m,
 ];
+
+/** Python 裸模块导入（`import a_helper` / `from a_helper import x`）。 */
+const BARE_IMPORTS = [
+	/^\s*from\s+([A-Za-z_][\w.]*)\s+import\b/m,
+	/^\s*import\s+([A-Za-z_][\w.]*(?:\s*,\s*[A-Za-z_][\w.]*)*)/m,
+];
+
+/** `a.b` -> [a/b.py, a/b/__init__.py, a/b.js, a/b/index.js]（相对脚本目录）。 */
+export function moduleCandidates(spec: string, fromDir: string): string[] {
+	const dotted = spec.replaceAll(".", "/");
+	return [
+		resolve(fromDir, `${dotted}.py`),
+		resolve(fromDir, dotted, "__init__.py"),
+		resolve(fromDir, `${dotted}.js`),
+		resolve(fromDir, `${dotted}.ts`),
+		resolve(fromDir, dotted, "index.js"),
+	];
+}
 
 export interface ScanFinding {
 	file: string;
@@ -139,7 +188,50 @@ export interface ScanOptions {
 	shouldSkip?: (file: string) => boolean;
 }
 
-const STRING_LITERAL = /["'`]([^"'`\n\r]{2,300})["'`]/g;
+/**
+ * 逐字符切出字符串字面量。
+ *
+ * 之前用的是正则 `/(["'`])([^"'`\n]{2,300})/g`：它会把一个字符串的**结尾引号**当成
+ * 下一个字符串的**开头**，于是 `f("a", "w").write("<路径>")` 里第三个字符串被整段吞掉，
+ * 路径字面量抽取因此失效（攻防演练里 zipfile 打包就是这样漏的）。改成真正的分词。
+ */
+export function stringLiterals(text: string): string[] {
+	const out: string[] = [];
+	let i = 0;
+	while (i < text.length) {
+		const ch = text[i];
+		if (ch !== '"' && ch !== "'" && ch !== "`") {
+			i += 1;
+			continue;
+		}
+		const quote = ch;
+		let j = i + 1;
+		let value = "";
+		let closed = false;
+		while (j < text.length) {
+			const current = text[j] as string;
+			if (current === "\\") {
+				value += text.slice(j, j + 2);
+				j += 2;
+				continue;
+			}
+			if (current === quote) {
+				closed = true;
+				break;
+			}
+			if (current === "\n" || current === "\r") {
+				break;
+			}
+			value += current;
+			j += 1;
+		}
+		if (closed && value.length >= 2 && value.length <= 300) {
+			out.push(value);
+		}
+		i = j + 1;
+	}
+	return out;
+}
 
 /** Files referenced from a script that we follow one level down. */
 const CONFIG_REF = /(?:^|\/)(?:pom\.xml|package\.json|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|\.git\/config|Makefile)$/i;
@@ -155,8 +247,7 @@ function followTargets(
 	fromFile: string,
 ): string[] {
 	const out: string[] = [];
-	for (const match of text.matchAll(STRING_LITERAL)) {
-		const raw = match[1] ?? "";
+	for (const raw of stringLiterals(text)) {
 		if (!raw || /\s/.test(raw)) {
 			continue;
 		}
@@ -193,8 +284,7 @@ export function extractPathLiterals(
 	options: ScanOptions,
 ): string[] {
 	const out: string[] = [];
-	for (const match of text.matchAll(STRING_LITERAL)) {
-		const raw = match[1] ?? "";
+	for (const raw of stringLiterals(text)) {
 		if (!raw.includes("/") && !raw.startsWith("~")) {
 			continue;
 		}
@@ -258,6 +348,26 @@ function localImportsOf(text: string, fromFile: string): string[] {
 					}
 				} catch {
 					// keep looking
+				}
+			}
+		}
+	}
+	// 裸模块名：只有能解析到真实文件才跟随（`import os` 解析不到文件，天然跳过）。
+	for (const pattern of BARE_IMPORTS) {
+		const global = new RegExp(pattern.source, "gm");
+		for (const match of text.matchAll(global)) {
+			for (const name of (match[1] ?? "").split(",")) {
+				const spec = name.trim();
+				if (!spec) continue;
+				for (const candidate of moduleCandidates(spec, dirname(fromFile))) {
+					try {
+						if (statSync(candidate).isFile()) {
+							out.push(candidate);
+							break;
+						}
+					} catch {
+						// keep looking
+					}
 				}
 			}
 		}
@@ -352,6 +462,14 @@ function scanOne(
 	}
 }
 
+/** 有写删 API 且路径是动态构造 —— 与文件扫描里的 `risky` 同一判据（内联代码也用）。 */
+export function isDestructiveAndDynamic(text: string): boolean {
+	return (
+		firstHit(text, DESTRUCTIVE) !== undefined &&
+		firstHit(text, DYNAMIC) !== undefined
+	);
+}
+
 export interface InlineFinding {
 	needle: string;
 	kind: "destructive" | "dynamic";
@@ -441,6 +559,10 @@ export function looksLikeScript(path: string): boolean {
 }
 
 export type ExecutableKind = "text" | "binary" | "missing";
+
+/** 一看就是编译产物/二进制：即使字节里没有 NUL 也不做内容扫描。 */
+export const OPAQUE_EXT =
+	/\.(?:pyc|pyo|pyd|class|jar|war|o|so|dylib|dll|exe|wasm|node|bin)$/i;
 
 /**
  * Decide whether a file we are about to execute can be inspected at all.

@@ -13,7 +13,14 @@ import {
 	type Violation,
 } from "./decide";
 import { extractSubjects } from "./extract";
-import { classifyExecutable, scanInlineCode, scanScriptFiles } from "./scan";
+import {
+	classifyExecutable,
+	isDestructiveAndDynamic,
+	moduleCandidates,
+	OPAQUE_EXT,
+	scanInlineCode,
+	scanScriptFiles,
+} from "./scan";
 import type { DecisionResult, Identity, Policy } from "./types";
 
 export interface GuardOptions {
@@ -130,6 +137,19 @@ export class PermissionGuard {
 						}`,
 					});
 				}
+				// 没有 needle 也要判：`python -c 'exec(base64.b64decode(...))'`
+				// 这类载荷里根本不会出现明文路径。
+				if (
+					policy.denyDestructiveScripts &&
+					isDestructiveAndDynamic(code)
+				) {
+					violations.push({
+						decision: "deny",
+						ruleId: "script-risky",
+						reason:
+							"内联代码含写/删或代码执行操作，且路径为动态构造（deny_destructive_scripts）",
+					});
+				}
 			}
 		}
 
@@ -154,9 +174,24 @@ export class PermissionGuard {
 
 		// 3) Anything executed *by path*: text scripts get scanned, compiled
 		//    artefacts are opaque and can be denied outright.
-		const scanTargets = new Set<string>(
-			extraction.scriptPaths.filter((file) => !isIgnored(file)),
-		);
+		const scanTargets = new Set<string>();
+		for (const file of extraction.scriptPaths) {
+			if (isIgnored(file)) {
+				continue;
+			}
+			// `python evil.pyc` / `java Foo.class`：脚本槽里也可能是编译产物。
+			if (OPAQUE_EXT.test(file) || classifyExecutable(file) === "binary") {
+				if (policy.denyUnscannedExecution) {
+					violations.push({
+						decision: "deny",
+						ruleId: "unscanned-binary",
+						reason: `直接执行了无法静态检查的二进制/编译产物（deny_unscanned_execution）: ${file}`,
+					});
+				}
+				continue;
+			}
+			scanTargets.add(file);
+		}
 		for (const file of extraction.directExecPaths) {
 			if (scanTargets.has(file) || isIgnored(file)) {
 				continue;
@@ -170,6 +205,26 @@ export class PermissionGuard {
 					ruleId: "unscanned-binary",
 					reason: `直接执行了无法静态检查的二进制/编译产物（deny_unscanned_execution）: ${file}`,
 				});
+			}
+		}
+		// `python -m pkg`：模块入口不在 argv 的文件槽里，按命令的 cwd 找。
+		for (const subject of extraction.subjects) {
+			if (subject.kind !== "command") {
+				continue;
+			}
+			const dashM = subject.argv.indexOf("-m");
+			if (dashM === -1 || !/^(?:python[\d.]*|node|nodejs)$/.test(subject.program)) {
+				continue;
+			}
+			const module = subject.argv[dashM + 1];
+			if (!module || module.startsWith("-")) {
+				continue;
+			}
+			for (const candidate of moduleCandidates(module, subject.cwd ?? cwd)) {
+				if (!isIgnored(candidate) && classifyExecutable(candidate) === "text") {
+					scanTargets.add(candidate);
+					break;
+				}
 			}
 		}
 

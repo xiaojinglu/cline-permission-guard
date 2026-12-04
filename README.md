@@ -416,11 +416,11 @@ v3 分组写法里，`shell_commands` 生成的规则带 `subjectKind: "command"
 1. `src/extract.ts` 收集 `scriptPaths`：`python x.py` / `node a.js` / `sh deploy.sh` / `bash run` 里的脚本文件（顺带支持 `TARGET=/path python x.py` 这种把路径塞进环境变量的写法）；
 2. `src/decide.ts#deriveNeedles` 从所有 `deny`/`ask` 的 path 规则里抽出字面片段，例如
    `/Users/x/.ssh/test_rsa` → `["/Users/x/.ssh/test_rsa", ".ssh/test_rsa", "test_rsa"]`，`**/.env` → `[".env"]`；
-3. 扫描每个文件（≤256KB，跟随 1–2 层本地 import）：
-   - 命中受保护片段 **且** 含写/删 API（`os.remove`、`shutil.rmtree`、`fs.unlink`、`open(...,"w")`、`rm -rf`…）→ **deny**；
-   - 命中片段 **且** 含动态构造（`os.environ`、`sys.argv`、`chr()`、base64、`eval`…）→ **deny**；
-   - 没命中片段，但"写/删 API + 动态构造"同时存在 → `deny_destructive_scripts: true` 时 **deny**；
-   - 读不到（不存在/无权限/超大）→ 按 `on_unreadable_script`（默认 **deny**）。
+3. 扫描每个文件（≤256KB，跟随 1–2 层本地 import / 裸模块名 / 子进程引用）：
+   - 命中受保护片段 **且** 含写/删或代码执行 API（`os.remove`、`shutil.*`、`tarfile`/`zipfile`、`*Sync`、`open(...,"w")`、`exec(`/`eval(`、`rm -rf`…）→ **deny**；
+   - 命中片段 **且** 含动态构造（`os.environ`、`chr()`、base64、`fromhex`、`[::-1]`、`glob`/`listdir`、`eval`…）→ **deny**；
+   - 没命中片段，但"破坏性 API + 动态构造"同时存在 → `deny_destructive_scripts: true` 时 **deny**（内联代码用同一判据）；
+   - 读不到（不存在/无权限/超大/编译产物 `.pyc`/`.class`）→ 按 `on_unreadable_script` / `deny_unscanned_execution`（默认 **deny**）。
 
 实测（`test/script-scan.test.ts` + `scripts/verify-policy.ts`）：
 
@@ -500,6 +500,9 @@ echo '{"hookName":"PreToolUse","workspaceRoots":["/ws"],"preToolUse":{"toolName"
 5. **`command` 正则作用在重建出来的命令行**（引号被规范化），不是原始字节；写正则时按"空格分隔的 argv"想。
 6. **glob 展开有上限**（5000 次遍历 / 512 结果），超大目录里 `**` 可能展开不全 → 展开不全的部分不会产生 subject；关键目录建议直接写前缀规则（`**/secrets/**`）。
 7. **MCP / 第三方工具的入参是猜的**：靠 `path/files/command/...` 这类键名做通用抽取，抽不到就退化成 tool 级规则。
+8. **静态分析有边界，而且这些边界写进了测试**：`test/attack-drill.test.ts` 里 49 条绕过手法全部拦下，
+   另有 3 条"记录现状"的断言（交互式 `python`、`python -m <site-packages 模块>`、纯计算构造路径且无写删 API）。
+   完整攻防记录见 `GUIDE.md` §6.1。
 
 ---
 
@@ -584,11 +587,12 @@ tail -f ~/.cline/permission-audit.jsonl
 ```bash
 cd ~/cline-permission-guard
 
-# 1) 单测（128 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook）
+# 1) 单测（180 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防演练）
 bun test
 bun test test/paths.test.ts          # 只看 path 相关
 bun test test/extract-paths.test.ts  # 只看各工具的路径抽取
 bun test test/script-scan.test.ts    # 只看脚本内容扫描
+bun test test/attack-drill.test.ts   # 只看 49 条攻防演练样本
 
 # 2) 打印插件在每个样例工具调用上的返回值（不需要模型，不需要联网）
 bun scripts/smoke.ts

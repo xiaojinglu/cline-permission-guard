@@ -274,7 +274,15 @@ function scriptsForCommand(
 		command.program === "source" ||
 		command.program === ".";
 	const scripts: string[] = [];
-	for (let index = 1; index < command.argv.length; index += 1) {
+	// `env FOO=1 python x.py` / `TARGET=… python y.py`：argv 前面还有包装词，
+	// 真正的程序位要靠 program 反查，否则脚本槽会被 `FOO=1` 这种词挡掉。
+	const programIndex = command.argv.findIndex(
+		(word) => basename(word.value) === command.program,
+	);
+	if (programIndex === -1) {
+		return [];
+	}
+	for (let index = programIndex + 1; index < command.argv.length; index += 1) {
 		const word = command.argv[index];
 		if (!word || word.dynamic || word.value.startsWith("-")) {
 			continue;
@@ -327,6 +335,7 @@ const STDIN_EXEC = new Set([
 	"pwsh",
 	"powershell",
 ]);
+
 
 /** Build tools whose behaviour lives in a config file next to the project. */
 const BUILD_FILES: Record<string, string[]> = {
@@ -553,7 +562,7 @@ export function extractSubjects(options: ExtractOptions): Extraction {
 
 	// `bash <<EOF … EOF` / `python3 <<< "code"`: stdin carries the payload, so it
 	// is scanned exactly like `-c` inline code.
-	const noteShellExtras = (parsed: ParsedShell): void => {
+	const noteShellExtras = (parsed: ParsedShell, text: string): void => {
 		const readsStdin = parsed.commands.some((command) =>
 			STDIN_EXEC.has(command.program),
 		);
@@ -569,12 +578,33 @@ export function extractSubjects(options: ExtractOptions): Extraction {
 			if (!STDIN_EXEC.has(command.program)) {
 				continue;
 			}
+			// `echo '<code>' | python`：代码来自管道上游，不在 argv 里。
+			const escaped = command.program.replace(
+				/[.*+?^${}()|[\]\\]/g,
+				"\\$&",
+			);
+			if (new RegExp(`\\|\\s*${escaped}(?![\\w.-])`).test(text)) {
+				opaque.push(
+					`解释器从管道/标准输入读取代码，无法静态检查: ${command.program}`,
+				);
+			}
 			for (const redirect of command.redirects) {
 				if (
 					redirect.op.startsWith("<<<") &&
 					redirect.target.value.trim().length > 0
 				) {
 					inlineCode.push(redirect.target.value);
+					continue;
+				}
+				// `python < payload.py`：把被喂进去的文件交给内容扫描。
+				if (redirect.op.startsWith("<") && !redirect.op.startsWith("<<")) {
+					const target = canonicalize(redirect.target.value, {
+						cwd: command.cwd,
+						env: options.env,
+					});
+					if (target.resolvable && target.realPath) {
+						inspectPaths.push(target.realPath);
+					}
 				}
 			}
 		}
@@ -593,7 +623,7 @@ export function extractSubjects(options: ExtractOptions): Extraction {
 				env: options.env,
 			});
 			opaque.push(...parsed.opaque);
-			noteShellExtras(parsed);
+			noteShellExtras(parsed, text);
 			for (const command of parsed.commands) {
 				addCommand(command);
 			}
@@ -649,7 +679,7 @@ export function extractSubjects(options: ExtractOptions): Extraction {
 				env: options.env,
 			});
 			opaque.push(...parsed.opaque);
-			noteShellExtras(parsed);
+			noteShellExtras(parsed, entry.command);
 			for (const command of parsed.commands) {
 				addCommand(command);
 			}
