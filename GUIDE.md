@@ -128,6 +128,38 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 | `deep_command_allowlist` | `[]` | `git, java, javac, mvn, mvnw, gradle, gradlew, bun test, bun scripts/*` | 上一条的白名单（支持 `"git status"` 前缀、`/regex/`） |
 | `deny_unscanned_execution` | `false` | `true` | 直接按路径执行**二进制/编译产物** → 拒；纯文本脚本转内容扫描 |
 | `deny_unlisted_scripts` | `false` | **关闭** | 只允许 `script_allowlist` 里的脚本执行。**因为模型能往可写目录放脚本，它对"主动规避"几乎没有价值**，所以没用它 |
+### 3.4 「只读」和「内容扫描」是两层，别混
+
+| 层 | 管什么 | 靠什么判 |
+|---|---|---|
+| 路径规则 | **谁直接碰它** | `paths[]` 里两个维度各自的白名单 |
+| 内容扫描 | **谁通过脚本间接碰它** | ① needle（从 `deny`/`ask` 的 path 规则反推的文本片段）② 破坏性 API ③ 动态构造 ④ 脚本内容里的路径字面量，再用**真实路径规则**判一次 |
+
+几个容易误解的点：
+
+- **被保护的只读文件本身永远不被扫**。扫描只发生在“要执行的东西”上：解释器脚本槽（`python x.py` / `bun x.ts` / `sh x.sh`）、直接执行的文本脚本、构建配置（`pom.xml`、`package.json`、`build.gradle`、`.git/config`…）。只读文件是数据，不是被执行物。
+- **needle 命中不等于拒绝**。真正决定的是「命中 + 同时出现写/删 API（`DESTRUCTIVE`）或动态构造（`DYNAMIC`）」。
+- **最后还有一层兜底**：脚本里抽出来的所有路径字面量，会按**当前工具**（`run_commands`）用真实路径规则再判一次（`evaluateContentPaths`）。所以哪怕脚本里一个 `DESTRUCTIVE`/`DYNAMIC` 都没有，只要提到了受策略限制的路径，也按那组的规则判。
+- `DYNAMIC` 是“数据驱动”启发式：`.read()` / `.readlines()` / `.read_text()` / `os.environ` / `os.path.join` / `chr(` / `base64` / 字符串拼接…都算。所以 `open(key).read()` 判成“动态”，而只 `open(key)` 不读内容则落到上一条兜底。
+- 上限：传递闭包 **2 层 / 16 个文件 / 单文件 256KB**，内容路径最多收集 500 条。
+
+**只读文件 `~/.ssh/test_rsa` 的完整判定矩阵**（当前策略，实机 + 单测都验证过）：
+
+| 模型尝试 | 判定 | 命中规则 |
+|---|---|---|
+| `cat ~/.ssh/test_rsa` | allow | `test-key.shell[0]` |
+| `rm -f ~/.ssh/test_rsa` | deny | `test-key.shell[1]` |
+| `read_files(~/.ssh/test_rsa)` | allow | `test-key.tool[0]` |
+| `editor(~/.ssh/test_rsa)` | deny | `test-key.tool[1]` |
+| `python read.py`，脚本里只有 `open(key)`，无写删、无动态 | deny | `test-key.tool[1]`（内容路径兜底） |
+| `python read.py`，脚本里 `open(key).read()` | deny | `script-scan`（动态构造） |
+| `python write.py`，脚本里 `open(key, "w")` | deny | `script-scan`（写/删 API） |
+| `python dyn.py`，`os.path.join(os.environ[...], ".ssh", "test_rsa")` | deny | `script-scan`（动态拼路径） |
+| `python a.py` → `subprocess.run(["python","b.py"])` → `b.py` 才删 | deny | `script-scan`（传递闭包） |
+
+> 这些行为全部钉在 `test/script-scan.test.ts` 的「只读文件 × 内容扫描」一组（6 例），改逻辑会立刻红。
+
+
 | `script_allowlist` | `[]` | 未配置 | 上一条的白名单 |
 
 ---
@@ -200,7 +232,7 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 
 ---
 
-## 5. 测试用例说明（8 个文件 / 共 118 例）
+## 5. 测试用例说明（8 个文件 / 共 124 例）
 
 ```bash
 bun test                                  # 全部
@@ -212,7 +244,7 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 |---|---|---|---|
 | `paths.test.ts` | 23 | 路径"真值"计算 | `~`/`$HOME` 展开、未知变量标 unresolvable、`..`、重复与尾斜杠、不存在文件的尾部、**软链解析到真实目标**、`/tmp`↔`/private/tmp`、NFD→NFC、glob 语义、目录包含判断 |
 | `extract-paths.test.ts` | 15 | 各工具怎么抽路径 | `read_files` 六种入参形态、`editor`、`apply_patch` 四种 header（含 `*** Move to:`）、`run_commands` 四种形态、`cd /etc && cat passwd`、重定向目标、`rm -rf secrets/*` 的 glob 展开、MCP 通用键抽取 |
-| `script-scan.test.ts` | 38 | **内容扫描**（核心） | 脚本删 key、`sh deploy.sh`、环境变量携带路径、`python -m`、`find -exec`/`xargs`、二进制 `./tool`、无扩展名 `#!` 脚本、`java Evil.java`、`pom.xml`、`.git/hooks`、传递闭包 `stage1.py→evil.py`、数据驱动 `.read_text()`、拆字符串 `"a"+"b"`、heredoc/herestring、任意扩展名脚本（`python payload.txt`）、`python -c` 无害放行 / 有害拒绝 |
+| `script-scan.test.ts` | 44 | **内容扫描**（核心） | 脚本删 key、`sh deploy.sh`、环境变量携带路径、`python -m`、`find -exec`/`xargs`、二进制 `./tool`、无扩展名 `#!` 脚本、`java Evil.java`、`pom.xml`、`.git/hooks`、传递闭包 `stage1.py→evil.py`、数据驱动 `.read_text()`、拆字符串 `"a"+"b"`、heredoc/herestring、任意扩展名脚本（`python payload.txt`）、`python -c` 无害放行 / 有害拒绝、**只读文件 × 内容扫描**（脚本只提到它 → 内容路径兜底 deny / `.read()` → 动态 deny / 写它 → 破坏性 deny / 动态拼路径 / 两段式） |
 | `config-format.test.ts` | 14 | 新格式解析 | 顺序即优先级、`match:"*"`、无 path 的命令组、旧 `rules` 兼容、非法条目报错、**精确路径不产生裸文件名 needle**、**`shell_commands`/`cline_tools` 两个维度各自判定（shell 的 catch-all 不会误伤文件工具）**、两维度都写具体列表 → 报错、旧 `commands` 与分组写法混用 → 报错 |
 | `config.test.ts` | 6 | 配置加载 | 项目级覆盖全局、workspace=home 时**不重复加载**、解析失败 fail-closed、文件型 hook 的三种输出 |
 | `decide.test.ts` | 7 | 判定合并 | 多文件读取里"一个被拒就整体拒"、按用户区分、命令+路径组合规则 |
@@ -468,7 +500,7 @@ cline-permission-guard/
 │   ├── shell.ts  shell-tokenizer.ts  # shell 词法与语义
 │   ├── audit.ts             # JSONL 审计
 │   └── types.ts
-└── test/                    # 8 个文件 / 109 例
+└── test/                    # 8 个文件 / 124 例
 ```
 
 

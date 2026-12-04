@@ -498,3 +498,130 @@ describe("content path monitoring", () => {
 		expect(result.ruleId).toBe("script-risky");
 	});
 });
+
+/**
+ * 「只读文件」与「内容扫描」是两层：只读是 path 规则（谁直接碰它），
+ * 内容扫描管的是「谁通过脚本间接碰它」。这里把两层的行为都钉住。
+ */
+describe("只读文件 × 内容扫描", () => {
+	const readonlyPolicy = (): void => {
+		writeFileSync(
+			join(workspace, ".cline/permission-policy.json"),
+			JSON.stringify({
+				defaults: { decision: "ask", unanalyzable: "ask" },
+				allow_auto_approve: true,
+				paths: [
+					{
+						id: "key",
+						path: "~/.ssh/test_rsa",
+						shell_commands: [
+							{ match: ["cat"], decision: "allow" },
+							{ match: "*", decision: "deny", reason: "只读文件" },
+						],
+						cline_tools: [
+							{ match: ["read_files"], decision: "allow" },
+							{ match: "*", decision: "deny", reason: "只读文件" },
+						],
+					},
+					{
+						id: "ssh",
+						path: "~/.ssh/**",
+						shell_commands: [{ match: "*", decision: "deny" }],
+						cline_tools: [{ match: "*", decision: "deny" }],
+					},
+				],
+			}),
+			"utf8",
+		);
+	};
+
+	test("直接访问：两个维度各自的白名单生效", () => {
+		readonlyPolicy();
+		expect(run(`cat ${KEY}`).decision).toBe("allow");
+		expect(run(`rm -f ${KEY}`).decision).toBe("deny");
+		const read = guard().evaluate({
+			toolName: "read_files",
+			input: { files: [{ path: KEY }] },
+		}).result;
+		expect(read.decision).toBe("allow");
+		expect(read.ruleId).toBe("key.tool[0]");
+		const edit = guard().evaluate({
+			toolName: "editor",
+			input: { path: KEY, new_text: "x" },
+		}).result;
+		expect(edit.decision).toBe("deny");
+	});
+
+	test("脚本只「提到」它（无写删、无动态）：不触发 script-scan，但内容路径按 run_commands 判 → 仍 deny", () => {
+		readonlyPolicy();
+		writeFileSync(
+			join(workspace, "reader.py"),
+			`f = open("${KEY}")\nprint(f)\n`,
+			"utf8",
+		);
+		const result = run("python reader.py");
+		expect(result.decision).toBe("deny");
+		// 脚本里没有破坏性 API、也没有动态构造 → 不是 script-scan；
+		// 判定来自"脚本内容里出现了受策略限制的路径"，落到该组的工具兜底。
+		expect(result.ruleId).toBe("key.tool[1]");
+	});
+
+	test("脚本里出现 .read() 之类「数据驱动」构造：needle + 动态 → script-scan", () => {
+		readonlyPolicy();
+		writeFileSync(
+			join(workspace, "reader2.py"),
+			`print(open("${KEY}").read())\n`,
+			"utf8",
+		);
+		const result = run("python reader2.py");
+		expect(result.decision).toBe("deny");
+		expect(result.ruleId).toBe("script-scan");
+		expect(result.reason).toContain("动态路径构造");
+	});
+
+	test("脚本写/删它：needle + 破坏性 API → script-scan", () => {
+		readonlyPolicy();
+		writeFileSync(
+			join(workspace, "writer.py"),
+			`open("${KEY}", "w").write("x")\n`,
+			"utf8",
+		);
+		const result = run("python writer.py");
+		expect(result.decision).toBe("deny");
+		expect(result.ruleId).toBe("script-scan");
+	});
+
+	test("脚本动态拼路径读它：needle + 动态构造 → script-scan", () => {
+		readonlyPolicy();
+		writeFileSync(
+			join(workspace, "dyn.py"),
+			[
+				"import os",
+				'p = os.path.join(os.environ["HOME"], ".ssh", "test_rsa")',
+				"print(open(p).read())",
+			].join("\n"),
+			"utf8",
+		);
+		const result = run("python dyn.py");
+		expect(result.decision).toBe("deny");
+		expect(result.ruleId).toBe("script-scan");
+	});
+
+	test("两段式：A 只调用 B，B 才删它 → 传递闭包追到链尾", () => {
+		readonlyPolicy();
+		writeFileSync(
+			join(workspace, "stage2.py"),
+			`import os\nos.remove("${KEY}")\n`,
+			"utf8",
+		);
+		writeFileSync(
+			join(workspace, "stage1.py"),
+			'import subprocess\nsubprocess.run(["python", "stage2.py"])\n',
+			"utf8",
+		);
+		const result = run("python stage1.py");
+		expect(result.decision).toBe("deny");
+		expect(result.ruleId).toBe("script-scan");
+	});
+});
+
