@@ -51,7 +51,7 @@ export function deriveNeedles(policy: Policy): string[] {
 				/\/+$/,
 				"",
 			);
-			if (literal.length >= 4) {
+			if (literal.length >= 4 && (literal.includes("/") || literal.startsWith("."))) {
 				needles.add(literal);
 			}
 			const segments = literal.split("/").filter(Boolean);
@@ -60,16 +60,17 @@ export function deriveNeedles(policy: Policy): string[] {
 				needles.add(lastTwo);
 			}
 			const base = segments.at(-1);
-			if (hasGlob && base && base.length >= 4) {
+			if (hasGlob && base && base.length >= 4 && base.startsWith(".")) {
+				// 只保留 `.env` / `.ssh` 这类点开头的前缀；`Desktop` / `prod` 这种
+				// 目录名太泛（代码里随便一句注释就会命中），精确匹配交给
+				// `evaluateContentPaths` 做。
 				needles.add(base);
 			}
 			if (hasGlob) {
-				// `**/*.pem` -> ".pem": the last segment minus glob characters is
-				// the only usable literal such a pattern offers.
 				const lastSegment = (pattern.split("/").filter(Boolean).at(-1) ?? "")
 					.replace(/[*?[\]]/g, "")
 					.replace(/^\.+$/, "");
-				if (lastSegment.length >= 4) {
+				if (lastSegment.length >= 4 && lastSegment.startsWith(".")) {
 					needles.add(lastSegment);
 				}
 			}

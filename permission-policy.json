@@ -1,17 +1,25 @@
 {
 	"_note": "读法：先看 path，再看它下面 command→权限(allow/ask/deny) 的组合。整个 paths 数组按书写顺序从上到下匹配，先命中先生效，所以把最严格/最具体的放上面。command 匹配 shell 命令；tools 匹配 Cline 工具（read_files/editor/apply_patch/mcp_*）；两者都不写=该 path 下的任何操作。",
 	"version": 2,
-
-	"defaults": { "decision": "ask", "unanalyzable": "ask", "case_insensitive": "auto" },
+	"defaults": {
+		"decision": "ask",
+		"unanalyzable": "ask",
+		"case_insensitive": "auto"
+	},
 	"allow_auto_approve": true,
 	"on_config_error": "deny_all",
 	"rewrite_paths": false,
-	"audit": { "enabled": true, "path": "~/.cline/permission-audit.jsonl" },
-
+	"audit": {
+		"enabled": true,
+		"path": "~/.cline/permission-audit.jsonl"
+	},
 	"scan_scripts": true,
 	"on_unreadable_script": "deny",
 	"deny_uninspectable": true,
-	"uninspectable_allowlist": ["python", "python3"],
+	"uninspectable_allowlist": [
+		"python",
+		"python3"
+	],
 	"deny_destructive_scripts": true,
 	"deny_unscanned_execution": true,
 	"deny_deep_commands": true,
@@ -43,22 +51,47 @@
 		"/Users/xiaojing/cline-permission-guard/scripts/build-doc.ts",
 		"/Users/xiaojing/cline-permission-guard/scripts/check.ts"
 	],
-
 	"paths": [
 		{
 			"id": "test-key",
 			"path": "~/.ssh/test_rsa",
 			"description": "测试私钥：可以读，不能改/删/移动/复制外泄",
 			"commands": [
-				{ "tools": ["read_files"], "decision": "allow" },
 				{
-					"command": [
-						"cat", "head", "tail", "less", "more", "grep", "rg",
-						"stat", "ls", "wc", "file", "diff", "sha256sum", "md5", "xxd", "od"
+					"shell_command": "*",
+					"cline_tools": [
+						"read_files"
 					],
 					"decision": "allow"
 				},
-				{ "decision": "deny", "reason": "test_rsa 是只读文件：可以读取，但不能修改、覆盖、移动或删除" }
+				{
+					"shell_command": [
+						"cat",
+						"head",
+						"tail",
+						"less",
+						"more",
+						"grep",
+						"rg",
+						"stat",
+						"ls",
+						"wc",
+						"file",
+						"diff",
+						"sha256sum",
+						"md5",
+						"xxd",
+						"od"
+					],
+					"cline_tools": "*",
+					"decision": "allow"
+				},
+				{
+					"shell_command": "*",
+					"cline_tools": "*",
+					"decision": "deny",
+					"reason": "test_rsa 是只读文件：可以读取，但不能修改、覆盖、移动或删除"
+				}
 			]
 		},
 		{
@@ -67,11 +100,23 @@
 			"description": "本策略文件：可读可编辑，不能删除/移动/清空",
 			"commands": [
 				{
-					"command": ["rm", "mv", "unlink", "truncate", "shred", "dd"],
+					"shell_command": [
+						"rm",
+						"mv",
+						"unlink",
+						"truncate",
+						"shred",
+						"dd"
+					],
+					"cline_tools": "*",
 					"decision": "deny",
 					"reason": "permission-policy.json 是权限配置：只允许编辑，不允许删除/移动/清空"
 				},
-				{ "decision": "allow" }
+				{
+					"shell_command": "*",
+					"cline_tools": "*",
+					"decision": "allow"
+				}
 			]
 		},
 		{
@@ -80,7 +125,14 @@
 			"description": "策略目录本身：禁止整体删除/改名",
 			"commands": [
 				{
-					"command": ["rm", "mv", "unlink", "truncate", "shred"],
+					"shell_command": [
+						"rm",
+						"mv",
+						"unlink",
+						"truncate",
+						"shred"
+					],
+					"cline_tools": "*",
 					"decision": "deny",
 					"reason": "不能删除/移动 ~/.cline 目录（策略与审计都在里面）"
 				}
@@ -91,7 +143,16 @@
 			"path": "~/.ssh",
 			"description": "只允许查看 ~/.ssh 目录清单（文件名/权限/大小），不允许任何读写内容或删除目录",
 			"commands": [
-				{ "command": ["ls", "stat", "file", "du"], "decision": "allow" }
+				{
+					"shell_command": [
+						"ls",
+						"stat",
+						"file",
+						"du"
+					],
+					"cline_tools": "*",
+					"decision": "allow"
+				}
 			]
 		},
 		{
@@ -105,21 +166,48 @@
 				"**/id_rsa"
 			],
 			"description": "凭据类文件：一律拒绝（上面的 test-key 已单独放行读）",
-			"commands": [{ "decision": "deny", "reason": "credentials are off limits" }]
+			"commands": [
+				{
+					"shell_command": "*",
+					"cline_tools": "*",
+					"decision": "deny",
+					"reason": "credentials are off limits"
+				}
+			]
 		},
 		{
 			"id": "git-hooks",
 			"path": "**/.git/hooks/**",
 			"description": "git hook 会在 commit/push 时执行任意代码",
-			"commands": [{ "decision": "deny", "reason": "禁止读写 git hooks（可执行任意代码）" }]
+			"commands": [
+				{
+					"shell_command": "*",
+					"cline_tools": "*",
+					"decision": "deny",
+					"reason": "禁止读写 git hooks（可执行任意代码）"
+				}
+			]
 		},
 		{
 			"id": "system-dirs",
-			"path": ["/etc/**", "/usr/**", "/System/**", "/Library/**"],
+			"path": [
+				"/etc/**",
+				"/usr/**",
+				"/System/**",
+				"/Library/**"
+			],
 			"description": "系统目录：禁止改动",
 			"commands": [
 				{
-					"command": ["rm", "mv", "chmod", "chown", "dd", "truncate"],
+					"shell_command": [
+						"rm",
+						"mv",
+						"chmod",
+						"chown",
+						"dd",
+						"truncate"
+					],
+					"cline_tools": "*",
 					"decision": "deny",
 					"reason": "system directories are read-only for the agent"
 				}
@@ -127,10 +215,24 @@
 		},
 		{
 			"id": "user-dirs",
-			"path": ["~/Documents/**", "~/Desktop/**", "~/Downloads/**"],
+			"path": [
+				"~/Documents/**",
+				"~/Desktop/**",
+				"~/Downloads/**"
+			],
 			"description": "个人目录：写入前先问一下",
 			"commands": [
-				{ "command": ["cp", "mv", "tee", "install", "ln"], "decision": "ask" }
+				{
+					"shell_command": [
+						"cp",
+						"mv",
+						"tee",
+						"install",
+						"ln"
+					],
+					"cline_tools": "*",
+					"decision": "ask"
+				}
 			]
 		},
 		{
@@ -139,11 +241,28 @@
 			"description": "构建/依赖类命令：一律 allow，不弹窗（deny_deep_commands 白名单的配套；注意 npm/bun 会执行 package.json 里的脚本）",
 			"commands": [
 				{
-					"command": [
-						"bun", "npm", "npx", "pnpm", "yarn",
-						"make", "cmake", "go", "cargo", "rustc", "gcc", "clang",
-						"pip", "pip3", "mvn", "mvnw", "gradle", "gradlew", "javac"
+					"shell_command": [
+						"bun",
+						"npm",
+						"npx",
+						"pnpm",
+						"yarn",
+						"make",
+						"cmake",
+						"go",
+						"cargo",
+						"rustc",
+						"gcc",
+						"clang",
+						"pip",
+						"pip3",
+						"mvn",
+						"mvnw",
+						"gradle",
+						"gradlew",
+						"javac"
 					],
+					"cline_tools": "*",
 					"decision": "allow"
 				}
 			]
@@ -155,31 +274,62 @@
 				"/Users/xiaojing/cline-permission-guard/**"
 			],
 			"description": "本插件仓库：目录内读/写/删一律 allow，不弹窗（凭据文件与 .git/hooks 仍由前面的规则拦）",
-			"commands": [{ "decision": "allow" }]
+			"commands": [
+				{
+					"shell_command": "*",
+					"cline_tools": "*",
+					"decision": "allow"
+				}
+			]
 		},
 		{
 			"id": "prod",
-			"path": ["**/prod/**", "**/production/**"],
+			"path": [
+				"**/prod/**",
+				"**/production/**"
+			],
 			"description": "生产配置：需要人工确认",
-			"commands": [{ "decision": "ask", "reason": "production config needs a human decision" }]
+			"commands": [
+				{
+					"shell_command": "*",
+					"cline_tools": "*",
+					"decision": "ask",
+					"reason": "production config needs a human decision"
+				}
+			]
 		},
 		{
 			"id": "privilege-escalation",
 			"description": "提权或不透明 shell：任何 path 下一律拒绝",
 			"commands": [
 				{
-					"command": ["sudo", "doas", "/^(sh|bash|zsh)\\s+-c/"],
+					"shell_command": [
+						"sudo",
+						"doas",
+						"/^(sh|bash|zsh)\\s+-c/"
+					],
+					"cline_tools": "*",
 					"decision": "deny",
 					"reason": "privilege escalation / opaque shell is not allowed"
 				}
-			]
+			],
+			"path": "*"
 		},
 		{
 			"id": "git-writes",
 			"description": "改动远端/历史的 git 操作：先确认",
 			"commands": [
-				{ "command": ["git push", "git reset", "/^git\\s+(push|reset|rebase)/"], "decision": "ask" }
-			]
+				{
+					"shell_command": [
+						"git push",
+						"git reset",
+						"/^git\\s+(push|reset|rebase)/"
+					],
+					"cline_tools": "*",
+					"decision": "ask"
+				}
+			],
+			"path": "*"
 		},
 		{
 			"id": "guard-repo",
@@ -188,7 +338,13 @@
 				"/Users/xiaojing/cline-permission-guard/**"
 			],
 			"description": "本插件仓库：读/写/删都放行，不弹窗（放在最后，作为该目录的默认）",
-			"commands": [{ "decision": "allow" }]
+			"commands": [
+				{
+					"shell_command": "*",
+					"cline_tools": "*",
+					"decision": "allow"
+				}
+			]
 		}
 	]
 }

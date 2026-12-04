@@ -198,6 +198,25 @@ describe("path-centric config format", () => {
 		expect(decideFor(policy, "run_commands", "rm /tmp/legacy")).toBe("deny");
 	});
 
+	test("directory-name globs do not become bare needles", () => {
+		const policy = load({
+			defaults: { decision: "ask" },
+			paths: [
+				{ path: "**/prod/**", commands: [{ decision: "deny" }] },
+				{ path: "~/Desktop/**", commands: [{ decision: "ask" }] },
+				{ path: "**/*.pem", commands: [{ decision: "deny" }] },
+			],
+		});
+		const needles = deriveNeedles(policy);
+		// 目录名太泛：随便一句注释就会命中，不能当 needle
+		expect(needles).not.toContain("prod");
+		expect(needles).not.toContain("Desktop");
+		// 但完整路径仍然参与匹配（足够精确）
+		expect(needles.some((needle) => needle.includes("/Desktop"))).toBe(true);
+		// 点开头的仍然保留
+		expect(needles).toContain(".pem");
+	});
+
 	test("invalid entries are reported, not silently dropped", () => {
 		const policy = load({
 			paths: [{ path: "/tmp/x", commands: [{ decision: "nope" }] }, { path: "/tmp/y", commands: [] }],

@@ -206,6 +206,8 @@ diff -r ~/cline-permission-guard/src \
 │   ├── check.ts             # 自检（环境/插件发现/策略/样例判定）
 │   ├── verify-policy.ts     # 用真实策略跑固定场景
 │   ├── smoke.ts             # 插件返回值的冒烟测试
+│   ├── validate-policy.ts   # 校验策略文件能被引擎解析（CI 用）
+│   ├── migrate-policy.ts    # 旧键名 → 新键名（--write / --check，幂等）
 │   └── install-desktop.sh   # rsync 安装到 ~/.cline/plugins
 ├── src/
 │   ├── plugin.ts            # SDK 插件入口（beforeTool）

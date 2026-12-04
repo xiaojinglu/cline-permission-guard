@@ -65,9 +65,9 @@ export interface CandidateConfigFile {
 }
 
 /**
- * Mirror `resolveClineDir()` from `@cline/shared/storage` so the guard finds the
- * same `~/.cline` that Cline Desktop / CLI / Kanban use, including a
- * `CLINE_DIR` override.
+ * Mirror `resolveClineDir()` from `@cline/shared/storage`, so the guard finds the
+ * same `~/.cline` that every Cline app (IDE plugin, CLI, Kanban) uses, including
+ * a `CLINE_DIR` override.
  */
 export function resolveClineConfigDir(
 	env: Record<string, string | undefined>,

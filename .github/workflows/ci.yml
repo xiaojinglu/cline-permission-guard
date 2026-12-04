@@ -21,6 +21,14 @@ jobs:
       - name: example policy is valid JSON
         run: jq -e . examples/permission-policy.json > /dev/null
 
+      - name: policy files parse
+        run: bun scripts/validate-policy.ts permission-policy.json examples/permission-policy.json
+
+      - name: policy files already use the new key names
+        run: |
+          bun scripts/migrate-policy.ts permission-policy.json --check
+          bun scripts/migrate-policy.ts examples/permission-policy.json --check
+
       - name: guide.html is in sync with guide.md
         run: |
           bun scripts/build-doc.ts
