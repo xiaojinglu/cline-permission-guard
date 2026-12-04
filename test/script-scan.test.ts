@@ -333,6 +333,12 @@ describe("heredocs and herestrings", () => {
 		expect(run(command).decision).not.toBe("deny");
 	});
 
+	test("`git -C <dir>` is not treated as an unreadable script", () => {
+		writePolicy();
+		// `-C` takes a directory; only files should be fed to the scanner.
+		expect(run(`git -C ${workspace} status`).decision).not.toBe("deny");
+	});
+
 	test("a herestring fed to an interpreter is scanned", () => {
 		writePolicy();
 		const result = run(`python3 <<< 'import os;os.remove("${KEY}")'`);

@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { globToRegExp, splitStaticPrefix } from "./glob";
 import {
@@ -435,8 +435,16 @@ function buildInputsFor(
 				cwd: command.cwd,
 				env: options.env,
 			});
+			// `-f/--file` takes a file, but `git -C <dir>` / `--git-dir` take a
+			// directory: only files are worth inspecting.
 			if (resolved.resolvable && existsSync(resolved.realPath)) {
-				out.push(resolved.realPath);
+				try {
+					if (statSync(resolved.realPath).isFile()) {
+						out.push(resolved.realPath);
+					}
+				} catch {
+					// best effort
+				}
 			}
 		}
 	}
