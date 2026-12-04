@@ -24,7 +24,7 @@ jobs:
       - name: policy files parse
         run: bun scripts/validate-policy.ts permission-policy.json examples/permission-policy.json
 
-      - name: policy files already use the new key names
+      - name: policy files already use the v3 grouped form
         run: |
           bun scripts/migrate-policy.ts permission-policy.json --check
           bun scripts/migrate-policy.ts examples/permission-policy.json --check

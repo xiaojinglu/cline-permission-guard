@@ -194,7 +194,7 @@ function main(): void {
 			for (const change of changes.slice(0, 5)) console.error(`  ${change}`);
 			process.exit(1);
 		}
-		console.log(`${target}: 已是新键名`);
+		console.log(`${target}: 已是最新写法（shell_commands / cline_tools 分组）`);
 		return;
 	}
 
