@@ -469,6 +469,20 @@ describe("content path monitoring", () => {
 		expect(result.ruleId).toBe("script-scan");
 	});
 
+	test("only the script slot is scanned, not its data arguments", () => {
+		writeFileSync(join(workspace, "analyze.py"), "print('ok')\n", "utf8");
+		writeFileSync(join(workspace, "data.json"), `{"t":"${KEY}"}\n`, "utf8");
+		writePolicy();
+		// data.json mentions the key but is an argument, not the script.
+		expect(run("python analyze.py data.json").decision).not.toBe("deny");
+	});
+
+	test("a directory in the script slot is not treated as a script", () => {
+		mkdirSync(join(workspace, "test"), { recursive: true });
+		writePolicy();
+		expect(run("bun test").decision).not.toBe("deny");
+	});
+
 	test("splitting a path literal is treated as dynamic", () => {
 		writeFileSync(
 			join(workspace, "split.py"),

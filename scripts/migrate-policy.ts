@@ -79,9 +79,23 @@ export function migratePolicy(document: Json): { document: Json; changes: string
 function main(): void {
 	const args = process.argv.slice(2);
 	const target = args.find((arg) => !arg.startsWith("--"));
-	if (!target) {
+	const wantsWrite = args.includes("--write");
+	const wantsCheck = args.includes("--check");
+	if (!target && (wantsWrite || wantsCheck)) {
 		console.error("usage: bun scripts/migrate-policy.ts <file> [--write|--check]");
+		console.error("       cat policy.json | bun scripts/migrate-policy.ts   # stdin -> stdout");
 		process.exit(2);
+	}
+	if (!target) {
+		// stdin -> stdout，避免把策略文件当成脚本参数传给解释器
+		const input = readFileSync(0, "utf8");
+		const parsed = JSON.parse(input) as Json;
+		const { document, changes } = migratePolicy(parsed);
+		if (changes.length > 0) {
+			console.error(`stdin: 迁移 ${changes.length} 处`);
+		}
+		process.stdout.write(`${JSON.stringify(document, null, "\t")}\n`);
+		return;
 	}
 	const path = resolve(target);
 	const original = readFileSync(path, "utf8");

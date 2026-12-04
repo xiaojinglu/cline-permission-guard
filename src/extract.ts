@@ -283,16 +283,23 @@ function scriptsForCommand(
 			cwd: command.cwd,
 			env: options.env,
 		});
-		if (!resolved.resolvable) {
+		if (!resolved.resolvable || !resolved.realPath) {
 			continue;
 		}
-		// An interpreter runs whatever file you give it, whatever the extension is:
-		// `python payload.txt` / `node x.dat` must be scanned too.
-		const exists = resolved.realPath ? existsSync(resolved.realPath) : false;
-		if (looksLikeScript(resolved.realPath) || isShell || exists) {
-			scripts.push(resolved.realPath);
+		let isFile = false;
+		try {
+			isFile =
+				existsSync(resolved.realPath) && statSync(resolved.realPath).isFile();
+		} catch {
+			isFile = false;
 		}
-		if (scripts.length >= 8) {
+		// 脚本位上的第一个参数才是"要执行的文件"（含 `python payload.txt` 这种
+		// 任意扩展名的情况）；它后面的参数是数据，不能当脚本扫。
+		if (isFile || looksLikeScript(resolved.realPath)) {
+			scripts.push(resolved.realPath);
+			break;
+		}
+		if (!isShell) {
 			break;
 		}
 	}
