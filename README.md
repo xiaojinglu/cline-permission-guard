@@ -176,7 +176,7 @@ else if (policy.autoApprove === false) await this.requestToolApproval(...); // �
 2. `~/.cline/permission-policy.json`（全局）
 3. `<workspace>/.cline/permission-policy.json`（项目级，优先）
 
-完整示例见 `examples/permission-policy.json`，最小可用版本：
+完整示例见 `examples/permission-policy.json`（**逐键注释版**：每个键、每个取值旁边都用 `"// …"` 写了说明，引擎会忽略这些键），最小可用版本：
 
 ```jsonc
 {
@@ -626,7 +626,7 @@ cp examples/permission-policy.json ~/.cline/permission-policy.json
 cline-permission-guard/
 ├── package.json                     # cline.plugins 清单，capabilities: ["hooks"]
 ├── README.md                        # 本文（设计文档）
-├── examples/permission-policy.json  # 可直接用的示例策略
+├── examples/permission-policy.json  # 逐键注释的示例策略（可直接用）
 ├── scripts/smoke.ts                 # 插件层冒烟测试
 ├── scripts/check.ts                 # 自检：环境/插件发现/策略/样例判定
 ├── scripts/verify-policy.ts         # 用当前真实策略跑固定场景

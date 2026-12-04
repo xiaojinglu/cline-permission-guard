@@ -45,6 +45,9 @@ bun scripts/verify-policy.ts  # 拿你当前真实策略跑一遍固定场景，
 tail -f ~/.cline/permission-audit.jsonl   # 审计：每次判定一条 JSON
 ```
 
+> **不知道每个键是什么？** `examples/permission-policy.json` 是逐键注释版：每个键、每个取值旁边都有
+> 一个 `"// 键名"` 说明（JSON 没有注释语法，这些键引擎会忽略）。想干净一点就把 `"// …"` 全删掉，行为不变。
+
 ---
 
 ## 2. 它是怎么工作的（一张图看懂）
@@ -479,7 +482,7 @@ cline-permission-guard/
 ├── GUIDE.md                 ← 本文
 ├── README.md                ← 设计文档（含源码引用、取舍分析）
 ├── package.json             ← cline.plugins 清单（capabilities: ["hooks"]）
-├── examples/permission-policy.json
+├── examples/permission-policy.json   # 逐键注释的示例策略（每个 key / 取值都有说明）
 ├── scripts/
 │   ├── check.ts             # 自检（环境/插件发现/策略/样例判定）
 │   ├── verify-policy.ts     # 用真实策略跑固定场景
