@@ -161,6 +161,8 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 | `python a.py` → `subprocess.run(["python","b.py"])` → `b.py` 才删 | deny | `script-scan`（传递闭包） |
 
 > 这些行为全部钉在 `test/script-scan.test.ts` 的「只读文件 × 内容扫描」一组（6 例），改逻辑会立刻红。
+> 想让「**只有解释器（python / sh / java）能碰这个文件**」，见 §7 ⑨ —— 那里有 `shell_commands` 与
+> `cline_tools` 怎么配合的完整配置和实测表（核心：命令维度管“谁碰”，工具维度管“内容里出现”）。
 
 
 | `script_allowlist` | `[]` | 未配置 | 上一条的白名单 |
@@ -235,7 +237,7 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 
 ---
 
-## 5. 测试用例说明（8 个文件 / 共 124 例）
+## 5. 测试用例说明（8 个文件 / 共 128 例）
 
 ```bash
 bun test                                  # 全部
@@ -247,7 +249,7 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 |---|---|---|---|
 | `paths.test.ts` | 23 | 路径"真值"计算 | `~`/`$HOME` 展开、未知变量标 unresolvable、`..`、重复与尾斜杠、不存在文件的尾部、**软链解析到真实目标**、`/tmp`↔`/private/tmp`、NFD→NFC、glob 语义、目录包含判断 |
 | `extract-paths.test.ts` | 15 | 各工具怎么抽路径 | `read_files` 六种入参形态、`editor`、`apply_patch` 四种 header（含 `*** Move to:`）、`run_commands` 四种形态、`cd /etc && cat passwd`、重定向目标、`rm -rf secrets/*` 的 glob 展开、MCP 通用键抽取 |
-| `script-scan.test.ts` | 44 | **内容扫描**（核心） | 脚本删 key、`sh deploy.sh`、环境变量携带路径、`python -m`、`find -exec`/`xargs`、二进制 `./tool`、无扩展名 `#!` 脚本、`java Evil.java`、`pom.xml`、`.git/hooks`、传递闭包 `stage1.py→evil.py`、数据驱动 `.read_text()`、拆字符串 `"a"+"b"`、heredoc/herestring、任意扩展名脚本（`python payload.txt`）、`python -c` 无害放行 / 有害拒绝、**只读文件 × 内容扫描**（脚本只提到它 → 内容路径兜底 deny / `.read()` → 动态 deny / 写它 → 破坏性 deny / 动态拼路径 / 两段式） |
+| `script-scan.test.ts` | 48 | **内容扫描**（核心） | 脚本删 key、`sh deploy.sh`、环境变量携带路径、`python -m`、`find -exec`/`xargs`、二进制 `./tool`、无扩展名 `#!` 脚本、`java Evil.java`、`pom.xml`、`.git/hooks`、传递闭包 `stage1.py→evil.py`、数据驱动 `.read_text()`、拆字符串 `"a"+"b"`、heredoc/herestring、任意扩展名脚本（`python payload.txt`）、`python -c` 无害放行 / 有害拒绝、**只读文件 × 内容扫描**（脚本只提到它 → 内容路径兜底 deny / `.read()` → 动态 deny / 写它 → 破坏性 deny / 动态拼路径 / 两段式）、**只允许解释器碰**（cat/cp/rm/`sh -c`/editor 全拒、read_files 放行、脚本提到它时 `run_commands` 的开关作用） |
 | `config-format.test.ts` | 14 | 新格式解析 | 顺序即优先级、`match:"*"`、无 path 的命令组、旧 `rules` 兼容、非法条目报错、**精确路径不产生裸文件名 needle**、**`shell_commands`/`cline_tools` 两个维度各自判定（shell 的 catch-all 不会误伤文件工具）**、两维度都写具体列表 → 报错、旧 `commands` 与分组写法混用 → 报错 |
 | `config.test.ts` | 6 | 配置加载 | 项目级覆盖全局、workspace=home 时**不重复加载**、解析失败 fail-closed、文件型 hook 的三种输出 |
 | `decide.test.ts` | 7 | 判定合并 | 多文件读取里"一个被拒就整体拒"、按用户区分、命令+路径组合规则 |
@@ -357,6 +359,44 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 mv ~/.cline/permission-policy.json ~/.cline/permission-policy.json.off   # 停用
 mv ~/.cline/permission-policy.json.off ~/.cline/permission-policy.json   # 恢复
 ```
+
+**⑨ 只允许解释器（python / sh / java …）碰某个文件**
+
+先记住一件事：`cline_tools` **只看得到工具名**（`run_commands` 是一个工具，看不到里面是 `cat` 还是 `rm`），
+所以「哪种程序能碰」只能写在 `shell_commands` 里；`cline_tools` 里的 `run_commands` 只影响
+「文件工具 / 脚本内容里出现的路径」这一层。
+
+```jsonc
+{ "id": "interpreters-only", "path": "~/.ssh/test_rsa",
+  "shell_commands": [                        // 管「谁直接碰」：只有解释器，其余全拒
+    { "match": ["python","python3","sh","bash","java","node"], "decision": "allow" },
+    { "match": "*", "decision": "deny", "reason": "只有解释器可以碰这个文件" }
+  ],
+  "cline_tools": [                           // 管「文件工具 / 内容里出现」
+    { "match": ["read_files", "run_commands"], "decision": "allow" },  // 去掉 run_commands = 脚本里一提到就拒
+    { "match": "*", "decision": "deny", "reason": "只有解释器可以碰这个文件" }
+  ] }
+```
+
+实测（`test/script-scan.test.ts` 里 4 例钉着）：
+
+| 尝试 | 结果 | 命中规则 |
+|---|---|---|
+| `cat` / `cp` / `rm` 该文件 | deny | `interpreters-only.shell[1]` |
+| `sh -c 'rm -f 该文件'` | deny | 内层 `rm` 被递归抽成独立主体，同样命中 `shell[1]` |
+| `editor(该文件)` | deny | `interpreters-only.tool[1]` |
+| `read_files(该文件)` | allow | `interpreters-only.tool[0]` |
+| `python x.py`，x.py 里**提到**该文件 | 留 `run_commands` → 不再被拒（落 `defaults.decision`，默认 `ask`）；去掉 → deny | 内容路径层 / `tool[1]` |
+| `python x.py`，x.py 里 `os.remove(…)` | deny | `script-scan`（needle + 写删 API） |
+
+三个必须知道的点：
+
+1. **允许 `sh` / `bash` 不等于打洞**：`sh -c '…'` 的内层命令会被递归抽出来单独判（上表第 2 行）。
+2. **「能碰」≠「静默放行」**：`python x.py` 的命令主体只带脚本路径、不带那个文件的路径，所以它落到
+   `defaults.decision`（`ask` → 弹窗）。要静默，再补一条按脚本目录的规则：
+   `{ "path": "~/my-work/**", "shell_commands": [{ "match": ["python","python3"], "decision": "allow" }] }`
+3. **允许解释器 = 允许任意代码**：这一层靠内容扫描兜（needle / 写删 API / 动态构造 / 传递闭包）。
+   所以别把它同时放进 `uninspectable_allowlist` 又指望「看不见也没事」。
 
 ---
 
@@ -503,7 +543,7 @@ cline-permission-guard/
 │   ├── shell.ts  shell-tokenizer.ts  # shell 词法与语义
 │   ├── audit.ts             # JSONL 审计
 │   └── types.ts
-└── test/                    # 8 个文件 / 124 例
+└── test/                    # 8 个文件 / 128 例
 ```
 
 

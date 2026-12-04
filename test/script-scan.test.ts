@@ -625,3 +625,118 @@ describe("只读文件 × 内容扫描", () => {
 	});
 });
 
+/**
+ * 「只允许解释器（python / sh / java / …）碰这个文件」怎么配？
+ *
+ * 关键点：`cline_tools` 里的 `run_commands` 只影响「文件工具 / 脚本内容里出现的路径」这一层，
+ * 它**不**决定哪条命令能跑 —— 那是 `shell_commands` 的事。所以两个维度要配合：
+ *   shell_commands = 解释器白名单 + 兜底 deny（管「谁直接碰」）
+ *   cline_tools    = read_files（+ run_commands，如果希望脚本也能碰）+ 兜底 deny（管「内容里出现」）
+ */
+describe("只允许解释器碰这个文件", () => {
+	const interpreters = ["python", "python3", "sh", "bash", "java", "node"];
+
+	function writeInterpreterPolicy(options: {
+		allowRunCommandsInTools: boolean;
+	}): void {
+		const toolAllow = options.allowRunCommandsInTools
+			? ["read_files", "run_commands"]
+			: ["read_files"];
+		writeFileSync(
+			join(workspace, ".cline/permission-policy.json"),
+			JSON.stringify({
+				defaults: { decision: "ask", unanalyzable: "ask" },
+				allow_auto_approve: true,
+				deny_uninspectable: true,
+				uninspectable_allowlist: ["python", "python3"],
+				paths: [
+					{
+						id: "key",
+						path: "~/.ssh/test_rsa",
+						shell_commands: [
+							{ match: interpreters, decision: "allow" },
+							{
+								match: "*",
+								decision: "deny",
+								reason: "只有解释器可以碰这个文件",
+							},
+						],
+						cline_tools: [
+							{ match: toolAllow, decision: "allow" },
+							{
+								match: "*",
+								decision: "deny",
+								reason: "只有解释器可以碰这个文件",
+							},
+						],
+					},
+					{
+						id: "ssh",
+						path: "~/.ssh/**",
+						shell_commands: [{ match: "*", decision: "deny" }],
+						cline_tools: [{ match: "*", decision: "deny" }],
+					},
+				],
+			}),
+			"utf8",
+		);
+	}
+
+	writeFileSync(
+		join(workspace, "mentions_key.py"),
+		`print(open("${KEY}"))\n`,
+		"utf8",
+	);
+	writeFileSync(
+		join(workspace, "deletes_key.py"),
+		`import os\nos.remove("${KEY}")\n`,
+		"utf8",
+	);
+
+	test("非解释器的直接访问一律拒：cat / cp / rm / sh -c / editor", () => {
+		writeInterpreterPolicy({ allowRunCommandsInTools: true });
+		for (const command of [
+			`cat ${KEY}`,
+			`cp ${KEY} /tmp/x`,
+			`rm -f ${KEY}`,
+			`sh -c 'rm -f ${KEY}'`,
+		]) {
+			const result = run(command);
+			expect(result.decision).toBe("deny");
+			expect(result.reason).toContain("只有解释器");
+		}
+		const edit = guard().evaluate({
+			toolName: "editor",
+			input: { path: KEY, new_text: "x" },
+		}).result;
+		expect(edit.decision).toBe("deny");
+	});
+
+	test("read_files 仍按工具维度放行", () => {
+		writeInterpreterPolicy({ allowRunCommandsInTools: true });
+		const read = guard().evaluate({
+			toolName: "read_files",
+			input: { files: [{ path: KEY }] },
+		}).result;
+		expect(read.decision).toBe("allow");
+		expect(read.ruleId).toBe("key.tool[0]");
+	});
+
+	test("工具维度不给 run_commands：脚本里一提到该路径就被内容路径层拒", () => {
+		writeInterpreterPolicy({ allowRunCommandsInTools: false });
+		const result = run("python mentions_key.py");
+		expect(result.decision).toBe("deny");
+		expect(result.ruleId).toBe("key.tool[1]");
+	});
+
+	test("工具维度给 run_commands：脚本能跑（落默认 ask），但删它照样被 script-scan 拦", () => {
+		writeInterpreterPolicy({ allowRunCommandsInTools: true });
+		const mild = run("python mentions_key.py");
+		expect(mild.decision).not.toBe("deny");
+		expect(mild.decision).toBe("ask");
+
+		const evil = run("python deletes_key.py");
+		expect(evil.decision).toBe("deny");
+		expect(evil.ruleId).toBe("script-scan");
+	});
+});
