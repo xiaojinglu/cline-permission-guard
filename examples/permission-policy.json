@@ -1,5 +1,5 @@
 {
-	"_note": "教学版示例。读法：先看 path，再看它下面 command→权限(allow/ask/deny) 的组合；数组顺序就是优先级，从上往下第一个命中的生效，所以精确放行要写在宽泛拒绝之前。command 匹配 shell 命令，tools 匹配 Cline 工具(read_files/editor/apply_patch/mcp_*)，两者都不写=该 path 下任何操作；不写 path=只按命令匹配。",
+	"_note": "教学版示例。读法：先看 path（写 \"*\" = 不限路径），再看 commands 里每条的 shell_command（\"*\" = 任意 shell 命令）/ cline_tools（\"*\" = 任意 Cline 工具）→ 权限(allow/ask/deny)。数组顺序就是优先级，从上往下第一个命中的生效，所以精确放行要写在宽泛拒绝之前。三个维度都建议显式写出来，别省略。",
 	"version": 2,
 
 	"defaults": { "decision": "ask", "unanalyzable": "ask", "case_insensitive": "auto" },
@@ -24,15 +24,15 @@
 			"path": "~/.ssh/id_rsa",
 			"description": "示例：单个文件只读。读放行、其余全拒（改/删/移动/复制外泄）",
 			"commands": [
-				{ "tools": ["read_files"], "decision": "allow" },
+				{ "shell_command": "*", "cline_tools": ["read_files"], "decision": "allow" },
 				{
-					"command": [
-						"cat", "head", "tail", "less", "stat", "ls", "wc",
-						"file", "diff", "sha256sum", "md5", "xxd", "od"
-					],
+					"shell_command": ["cat", "head", "tail", "less", "stat", "ls", "wc", "file", "diff", "sha256sum", "md5", "xxd", "od"],
+					"cline_tools": "*",
 					"decision": "allow"
 				},
 				{
+					"shell_command": "*",
+					"cline_tools": "*",
 					"decision": "deny",
 					"reason": "id_rsa 是只读文件：可以读取，但不能修改、覆盖、移动或删除"
 				}
@@ -43,22 +43,15 @@
 			"path": "~/.ssh",
 			"description": "示例：只允许看目录清单（文件名/权限/大小），不读内容、不删目录",
 			"commands": [
-				{ "command": ["ls", "stat", "file", "du"], "decision": "allow" }
+				{ "shell_command": ["ls", "stat", "file", "du"], "cline_tools": "*", "decision": "allow" }
 			]
 		},
 		{
 			"id": "credentials",
-			"path": [
-				"~/.ssh/**",
-				"~/.aws/**",
-				"~/.config/gcloud/**",
-				"**/.env",
-				"**/*.pem",
-				"**/id_rsa"
-			],
+			"path": ["~/.ssh/**", "~/.aws/**", "~/.config/gcloud/**", "**/.env", "**/*.pem", "**/id_rsa"],
 			"description": "凭据类文件：一律拒绝（前两组已单独放行了只读场景）",
 			"commands": [
-				{ "decision": "deny", "reason": "credentials are off limits" }
+				{ "shell_command": "*", "cline_tools": "*", "decision": "deny", "reason": "credentials are off limits" }
 			]
 		},
 		{
@@ -67,11 +60,12 @@
 			"description": "策略文件：可读可编辑（不弹窗），但禁止删除/移动/清空",
 			"commands": [
 				{
-					"command": ["rm", "mv", "unlink", "truncate", "shred", "dd"],
+					"shell_command": ["rm", "mv", "unlink", "truncate", "shred", "dd"],
+					"cline_tools": "*",
 					"decision": "deny",
 					"reason": "只允许编辑，不允许删除/移动/清空"
 				},
-				{ "decision": "allow" }
+				{ "shell_command": "*", "cline_tools": "*", "decision": "allow" }
 			]
 		},
 		{
@@ -79,7 +73,7 @@
 			"path": "**/.git/hooks/**",
 			"description": "git hook 会在 commit/push 时执行任意代码",
 			"commands": [
-				{ "decision": "deny", "reason": "禁止读写 git hooks（可执行任意代码）" }
+				{ "shell_command": "*", "cline_tools": "*", "decision": "deny", "reason": "禁止读写 git hooks（可执行任意代码）" }
 			]
 		},
 		{
@@ -88,7 +82,8 @@
 			"description": "系统目录：禁止改动",
 			"commands": [
 				{
-					"command": ["rm", "mv", "chmod", "chown", "dd", "truncate"],
+					"shell_command": ["rm", "mv", "chmod", "chown", "dd", "truncate"],
+					"cline_tools": "*",
 					"decision": "deny",
 					"reason": "system directories are read-only for the agent"
 				}
@@ -99,7 +94,7 @@
 			"path": ["~/Documents/**", "~/Desktop/**", "~/Downloads/**"],
 			"description": "个人目录：写入前先问一下",
 			"commands": [
-				{ "command": ["cp", "mv", "tee", "install", "ln"], "decision": "ask" }
+				{ "shell_command": ["cp", "mv", "tee", "install", "ln"], "cline_tools": "*", "decision": "ask" }
 			]
 		},
 		{
@@ -107,15 +102,17 @@
 			"path": ["**/prod/**", "**/production/**"],
 			"description": "生产配置：需要人工确认（可再加 user 维度区分人）",
 			"commands": [
-				{ "decision": "ask", "reason": "production config needs a human decision" }
+				{ "shell_command": "*", "cline_tools": "*", "decision": "ask", "reason": "production config needs a human decision" }
 			]
 		},
 		{
 			"id": "privilege-escalation",
-			"description": "无 path：任何目录下的提权或不透明 shell 都拒绝",
+			"path": "*",
+			"description": "不限路径：提权或不透明 shell 一律拒绝",
 			"commands": [
 				{
-					"command": ["sudo", "doas", "/^(sh|bash|zsh)\\s+-c/"],
+					"shell_command": ["sudo", "doas", "/^(sh|bash|zsh)\\s+-c/"],
+					"cline_tools": "*",
 					"decision": "deny",
 					"reason": "privilege escalation / opaque shell is not allowed"
 				}
@@ -123,10 +120,12 @@
 		},
 		{
 			"id": "git-writes",
-			"description": "无 path：改动远端/历史的 git 操作先确认",
+			"path": "*",
+			"description": "不限路径：改动远端/历史的 git 操作先确认",
 			"commands": [
 				{
-					"command": ["git push", "git reset", "/^git\\s+(push|reset|rebase)/"],
+					"shell_command": ["git push", "git reset", "/^git\\s+(push|reset|rebase)/"],
+					"cline_tools": "*",
 					"decision": "ask"
 				}
 			]
@@ -135,7 +134,9 @@
 			"id": "my-project",
 			"path": "~/projects/my-app/**",
 			"description": "示例：给自己项目的目录开静默放行（放最后当兜底，上面的严格规则先命中）",
-			"commands": [{ "decision": "allow" }]
+			"commands": [
+				{ "shell_command": "*", "cline_tools": "*", "decision": "allow" }
+			]
 		}
 	]
 }

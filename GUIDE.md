@@ -138,25 +138,29 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 
 ```jsonc
 {
-  "id": "test-key",                        // 可选，会出现在报错和审计里
-  "path": "~/.ssh/test_rsa",               // 字符串或数组；支持 ~ 与 glob
-  "description": "测试私钥：只读",           // 可选，写给人看
+  "id": "test-key",                                        // 可选，会出现在报错和审计里
+  "path": "~/.ssh/test_rsa",                               // 必写；"*" = 不限路径
+  "description": "测试私钥：只读",                           // 可选，写给人看
   "commands": [
-    { "tools": ["read_files"], "decision": "allow" },             // ① 读类工具
-    { "command": ["cat","head","stat"], "decision": "allow" },    // ② 只读命令
-    { "decision": "deny", "reason": "只读文件" }                   // ③ 兜底：其余全拒
+    { "shell_command": "*", "cline_tools": ["read_files"], "decision": "allow" },   // ① 读类工具
+    { "shell_command": ["cat","head","stat"], "cline_tools": "*", "decision": "allow" }, // ② 只读命令
+    { "shell_command": "*", "cline_tools": "*", "decision": "deny", "reason": "只读文件" } // ③ 兜底
   ]
 }
 ```
 
 | 写法 | 含义 |
 |---|---|
-| `command: ["rm","mv"]` | shell 命令：program 名 / argv 前缀（`"git status"`）/ `/正则/` |
-| `tools: ["editor"]` | Cline 工具名：`read_files`、`editor`、`apply_patch`、`mcp_*` |
-| `command: "*"` 或两者都不写 | 该 path 下的**任何**操作 |
-| 不写 `path` | 不限路径，只按命令匹配（例：`sudo` 一律拒） |
+| `"path": "~/.ssh/**"` | 路径（`~` 与 glob 都支持）；`"path": "*"` = 不限路径 |
+| `"shell_command": ["rm","mv"]` | shell 命令：program 名 / argv 前缀（`"git status"`）/ `/正则/`；`"*"` = 任意命令 |
+| `"cline_tools": ["editor"]` | Cline 工具名：`read_files`、`editor`、`apply_patch`、`mcp_*`；`"*"` = 任意工具 |
+| 两者都是 `"*"` | 该 path 下的**任何**操作 |
+| `"path": "*"` + `shell_command` | 不限路径，只按命令匹配（例：`sudo` 一律拒） |
 | `user: ["a@b.com"]` | 再加一维：只对某用户生效（宿主注入的 email/distinctId，模型改不了） |
 | `reason` | deny 时回给模型的说明 |
+
+> 三个维度**都建议显式写**：能写 `"*"` 就别省略（省略虽然等价于 `*`，但读起来要靠猜）。
+> 旧键名 `command` / `tools` 仍然兼容，新配置请用 `shell_command` / `cline_tools`。
 
 ### 4.1 你当前这 12 组，逐条读懂
 
@@ -248,7 +252,7 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 **① 让某个目录随便改、不弹窗**
 ```jsonc
 { "id": "my-project", "path": "~/my-project/**",
-  "commands": [{ "decision": "allow" }] }
+  "commands": [{ "shell_command": "*", "cline_tools": "*", "decision": "allow" }] }
 ```
 > 放在 `paths` 数组**靠后**的位置，这样更严格的规则（凭据、系统目录）仍然优先。
 
@@ -256,9 +260,9 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 ```jsonc
 { "id": "ro-file", "path": "/path/to/file",
   "commands": [
-    { "tools": ["read_files"], "decision": "allow" },
-    { "command": ["cat","head","tail","stat","ls","wc"], "decision": "allow" },
-    { "decision": "deny", "reason": "只读文件" }        // 兜底
+    { "shell_command": "*", "cline_tools": ["read_files"], "decision": "allow" },
+    { "shell_command": ["cat","head","tail","stat","ls","wc"], "cline_tools": "*", "decision": "allow" },
+    { "shell_command": "*", "cline_tools": "*", "decision": "deny", "reason": "只读文件" }   // 兜底
   ] }
 ```
 
@@ -277,18 +281,18 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 **⑤ 只允许看目录、不许读内容**
 ```jsonc
 { "id": "dir-listing", "path": "~/.ssh",
-  "commands": [{ "command": ["ls","stat","file","du"], "decision": "allow" }] }
+  "commands": [{ "shell_command": ["ls","stat","file","du"], "cline_tools": "*", "decision": "allow" }] }
 ```
 
 **⑥ 给某个 MCP 工具加确认**
 ```jsonc
 { "id": "mcp-extra", "path": "**/prod/**",
-  "commands": [{ "tools": ["mcp_filesystem_*"], "decision": "ask" }] }
+  "commands": [{ "shell_command": "*", "cline_tools": ["mcp_filesystem_*"], "decision": "ask" }] }
 ```
 
 **⑦ 按用户区分**（host 注入的 email，模型改不了）
 ```jsonc
-{ "command": ["rm"], "user": ["alice@corp.com"], "decision": "allow" }
+{ "shell_command": ["rm"], "cline_tools": "*", "user": ["alice@corp.com"], "decision": "allow" }
 ```
 
 **⑧ 临时停用 / 恢复（立即生效，不用重启）**

@@ -153,6 +153,51 @@ describe("path-centric config format", () => {
 		).toBe("deny");
 	});
 
+	test("new key names: path '*' / shell_command / cline_tools", () => {
+		const policy = load({
+			defaults: { decision: "allow" },
+			paths: [
+				{
+					path: "/tmp/guarded",
+					commands: [
+						{ shell_command: ["rm"], cline_tools: "*", decision: "deny" },
+						{ shell_command: "*", cline_tools: ["read_files"], decision: "allow" },
+					],
+				},
+				{
+					path: "*",
+					commands: [
+						{ shell_command: ["sudo"], cline_tools: "*", decision: "deny" },
+					],
+				},
+			],
+		});
+		expect(policy.errors).toEqual([]);
+		expect(policy.rules).toHaveLength(3);
+		// 无 path 组（path: "*"）对所有路径生效
+		expect(decideFor(policy, "run_commands", "sudo ls")).toBe("deny");
+		// path + shell_command 组合
+		expect(decideFor(policy, "run_commands", "rm /tmp/guarded")).toBe("deny");
+		// shell_command: "*" + cline_tools 只在工具维度生效
+		expect(
+			decideFor(policy, "read_files", { files: [{ path: "/tmp/guarded" }] }),
+		).toBe("allow");
+	});
+
+	test("旧键名 command / tools 仍然兼容", () => {
+		const policy = load({
+			defaults: { decision: "allow" },
+			paths: [
+				{
+					path: "/tmp/legacy",
+					commands: [{ command: ["rm"], tools: "*", decision: "deny" }],
+				},
+			],
+		});
+		expect(policy.errors).toEqual([]);
+		expect(decideFor(policy, "run_commands", "rm /tmp/legacy")).toBe("deny");
+	});
+
 	test("invalid entries are reported, not silently dropped", () => {
 		const policy = load({
 			paths: [{ path: "/tmp/x", commands: [{ decision: "nope" }] }, { path: "/tmp/y", commands: [] }],

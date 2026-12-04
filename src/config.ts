@@ -187,16 +187,29 @@ export function defaultPolicy(): Policy {
 /** New format: rules get a synthetic priority so file order == evaluation order. */
 const PATH_GROUP_BASE_PRIORITY = 1_000_000;
 
+/** Explicit wildcard: "any path" / "any shell command" / "any Cline tool". */
+const ANY = "*";
+
+function normalizeMatchers(value: unknown): string[] | undefined {
+	const list = toArray(value);
+	if (!list || list.length === 0) {
+		return undefined;
+	}
+	if (list.some((entry) => entry === ANY || entry === "any")) {
+		return undefined;
+	}
+	return list;
+}
+
 /**
- * `paths: [{ path, commands: [{ command|tools, decision, reason }] }]`
+ * `paths: [{ path, commands: [{ shell_command, cline_tools, decision }] }]`
  *
- * - `path` first, then the allow/ask/deny combos — written in evaluation order,
- *   first match wins, so put specific/restrutive entries on top.
- * - `"command": "*"` (or omitting `command`/`tools`) means "anything touching
- *   this path".
- * - `command` matches shell commands, `tools` matches Cline tool names
- *   (`read_files`, `editor`, `apply_patch`, `mcp_*`…).
- * - A group without `path` applies to every path (use it for `sudo`, `git push`).
+ * - `path` 在前，再列权限组合；数组顺序就是优先级，从上往下第一个命中的生效。
+ * - 三个维度都建议**显式写** `"*"` 表示"任意"（省略等价于 `*`，仅为兼容保留）：
+ *   `path: "*"` = 不限路径；`shell_command: "*"` = 任意 shell 命令；
+ *   `cline_tools: "*"` = 任意 Cline 工具。
+ * - `shell_command` 匹配 shell 命令（旧名 `command` 仍兼容）。
+ * - `cline_tools` 匹配 Cline 工具名（旧名 `tools` 仍兼容）。
  */
 export function normalizePathGroups(
 	groups: unknown,
@@ -225,10 +238,11 @@ export function normalizePathGroups(
 			typeof group.id === "string" && group.id.length > 0
 				? group.id
 				: `path#${groupIndex}`;
-		const rawPaths = toArray(group.path ?? group.paths);
-		const pathPatterns = rawPaths?.map((pattern) =>
-			canonicalizePattern(pattern, { cwd, env }),
-		);
+		const rawPaths = toArray(group.path ?? group.paths ?? ANY);
+		const anyPath = !rawPaths || rawPaths.includes(ANY);
+		const pathPatterns = anyPath
+			? undefined
+			: rawPaths.map((pattern) => canonicalizePattern(pattern, { cwd, env }));
 		const entries = Array.isArray(group.commands) ? group.commands : [];
 		if (entries.length === 0) {
 			errors.push(`${file.path}: ${groupId} needs a non-empty "commands" array`);
@@ -251,11 +265,11 @@ export function normalizePathGroups(
 				return;
 			}
 
-			let commands = toArray(entry.command);
-			if (commands?.some((value) => value === "*" || value === "any")) {
-				commands = undefined;
-			}
-			const tools = toArray(entry.tools);
+			// 新键名优先，旧键名（command / tools）继续兼容；"*" 表示不约束该维度。
+			const shellCommands = normalizeMatchers(
+				entry.shell_command ?? entry.command ?? ANY,
+			);
+			const toolNames = normalizeMatchers(entry.cline_tools ?? entry.tools ?? ANY);
 			const users = toArray(entry.user);
 
 			out.push({
@@ -266,8 +280,8 @@ export function normalizePathGroups(
 				decision: decision as Decision,
 				user: users,
 				path: pathPatterns,
-				command: commands,
-				tools,
+				command: shellCommands,
+				tools: toolNames,
 				// File order is the evaluation order.
 				priority: PATH_GROUP_BASE_PRIORITY - cursor,
 				reason: typeof entry.reason === "string" ? entry.reason : undefined,

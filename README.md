@@ -23,8 +23,8 @@
   "id": "private-key",
   "path": "~/.ssh/id_rsa",
   "commands": [
-    { "command": ["cat", "head", "stat"], "decision": "allow" },
-    { "decision": "deny", "reason": "只读文件：可读，不可改/删/移" }   // 兜底
+    { "shell_command": ["cat", "head", "stat"], "cline_tools": "*", "decision": "allow" },
+    { "shell_command": "*", "cline_tools": "*", "decision": "deny", "reason": "只读文件：可读，不可改/删/移" }
   ]
 }
 ```
@@ -174,13 +174,16 @@ else if (policy.autoApprove === false) await this.requestToolApproval(...); // �
 
 完整示例见 `examples/permission-policy.json`，最小可用版本：
 
-```json
+```jsonc
 {
-  "defaults": { "decision": "allow", "unanalyzable": "ask" },
-  "rules": [
-    { "id": "deny-creds", "decision": "deny", "path": ["~/.ssh/**", "**/.env"], "reason": "credentials" },
-    { "id": "ask-prod",   "decision": "ask",  "path": ["**/prod/**"], "user": ["alice@corp.com"] },
-    { "id": "no-sudo",    "decision": "deny", "command": ["sudo", "/^(sh|bash)\\s+-c/"] }
+  "defaults": { "decision": "ask", "unanalyzable": "ask" },
+  "paths": [
+    { "id": "credentials", "path": ["~/.ssh/**", "**/.env"],
+      "commands": [{ "shell_command": "*", "cline_tools": "*", "decision": "deny", "reason": "credentials" }] },
+    { "id": "prod", "path": "**/prod/**",
+      "commands": [{ "shell_command": "*", "cline_tools": "*", "decision": "ask", "user": ["alice@corp.com"] }] },
+    { "id": "no-sudo", "path": "*",
+      "commands": [{ "shell_command": ["sudo", "/^(sh|bash)\\s+-c/"], "cline_tools": "*", "decision": "deny" }] }
   ]
 }
 ```
@@ -192,35 +195,36 @@ else if (policy.autoApprove === false) await this.requestToolApproval(...); // �
 ```jsonc
 "paths": [
   {
-    "path": "~/.ssh/test_rsa",                        // ① 先写 path
+    "path": "~/.ssh/test_rsa",                          // ① 先写 path（"*" = 不限路径）
     "description": "测试私钥：只读",
-    "commands": [                                      // ② 再列 command → 权限
-      { "tools": ["read_files"], "decision": "allow" },        // 读类工具放行
-      { "command": ["cat","head","stat"], "decision": "allow" },// 只读命令放行
-      { "decision": "deny", "reason": "只读文件" }              // 兜底：其余全拒
+    "commands": [                                        // ② 再列权限组合
+      { "shell_command": "*", "cline_tools": ["read_files"], "decision": "allow" },      // 读类工具
+      { "shell_command": ["cat","head","stat"], "cline_tools": "*", "decision": "allow" },// 只读命令
+      { "shell_command": "*", "cline_tools": "*", "decision": "deny", "reason": "只读文件" } // 兜底
     ]
   },
   {
-    "path": "~/.ssh/**",                               // ③ 同一目录的其它文件
-    "commands": [{ "decision": "deny" }]
+    "path": "~/.ssh/**",                                 // ③ 同一目录的其它文件
+    "commands": [{ "shell_command": "*", "cline_tools": "*", "decision": "deny" }]
   },
   {
-    "commands": [{ "command": ["sudo"], "decision": "deny" }]  // ④ 不限 path 的命令规则
+    "path": "*",                                         // ④ 不限路径的命令规则
+    "commands": [{ "shell_command": ["sudo"], "cline_tools": "*", "decision": "deny" }]
   }
 ]
 ```
 
 | 写法 | 含义 |
 | --- | --- |
-| `command: ["rm","mv"]` | 匹配 shell 命令（program / argv 前缀 / `/regex/`） |
-| `tools: ["editor"]` | 匹配 Cline 工具名（`read_files`/`editor`/`apply_patch`/`mcp_*`） |
-| 两者都不写，或 `command: "*"` | 该 path 下的**任何**操作 |
-| 不写 `path` | 不限路径，只按 command/tools 匹配（`sudo`、`git push`） |
+| `"path": "~/.ssh/**"` / `"path": "*"` | 路径（glob 可用）；`"*"` = 不限路径 |
+| `"shell_command": ["rm","mv"]` | 匹配 shell 命令（program / argv 前缀 / `/regex/`）；`"*"` = 任意 |
+| `"cline_tools": ["editor"]` | 匹配 Cline 工具名（`read_files`/`editor`/`apply_patch`/`mcp_*`）；`"*"` = 任意 |
+| 两者都是 `"*"` | 该 path 下的**任何**操作 |
 | 数组顺序 | **就是优先级**：从上往下第一个命中的生效 |
 | `reason` / `description` | 出现在 deny 提示与审计日志里 |
 
-旧的 `rules: [...]`（配合 `priority`）仍然兼容；两者同时存在时 `paths` 优先。
-`user` 字段在两种格式里都可用（本次没有使用）：`{ "command": ["rm"], "user": ["alice@corp.com"], "decision": "allow" }`。
+三个维度**都建议显式写** `"*"`（省略等价于 `*`，仅为兼容保留）。旧键名 `command` / `tools` 仍兼容。
+`user` 字段可用（本次未使用）：`{ "shell_command": ["rm"], "cline_tools": "*", "user": ["alice@corp.com"], "decision": "allow" }`。
 
 ### 字段
 
@@ -242,15 +246,20 @@ else if (policy.autoApprove === false) await this.requestToolApproval(...); // �
 | `scan_ignore` | `string[]` | 不参与内容扫描的文件（如自带危险字符串的测试脚本）**——每一项都是一个洞，尽量只列具体文件** |
 | `deny_unlisted_scripts` | `bool` | 只允许 `script_allowlist` 里的脚本执行（默认关闭；模型能往可写目录里放脚本，所以它对"主动规避"几乎没有防护价值） |
 | `audit.enabled/path/max_field_length` | | JSONL 审计，默认 `~/.cline/permission-audit.jsonl` |
+
+> 下面这组是**旧格式 `rules[]`（兼容保留）**的字段；新配置请用上面的 `paths`。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
 | `rules[].decision` | 必填 | `allow\|ask\|deny` |
 | `rules[].path` | `string[]` | 绝对/`~` 开头的 glob；静态前缀会被 realpath 规范化 |
-| `rules[].command` | `string[]` | 三种写法见下 |
-| `rules[].tools` | `string[]` | 工具名 glob，支持 `mcp_*` |
+| `rules[].command` | `string[]` | 三种写法见下（新键名 `shell_command`） |
+| `rules[].tools` | `string[]` | 工具名 glob，支持 `mcp_*`（新键名 `cline_tools`） |
 | `rules[].user` | `string[]` | 匹配 email / distinctId / organizationId / OS 用户；`*` = 任何人 |
 | `rules[].priority` | `number` | 大者先匹配（默认 0；同优先级项目级优先，再按书写顺序） |
 | `rules[].reason` | `string` | deny 时回给模型的说明（会出现在 `skip.reason`） |
 
-`command` 三种写法：
+`shell_command` 三种写法（旧名 `command`）：
 
 ```jsonc
 "command": ["git status"]        // argv 前缀匹配（也匹配 raw 字符串包含）

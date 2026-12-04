@@ -115,16 +115,17 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 <h2 id="4-paths-唯一需要你日常维护的部分">4. <code>paths</code>：唯一需要你日常维护的部分</h2>
 <p><strong>path 在前，命令在后；数组顺序就是优先级</strong>（从上往下第一个命中的生效）。</p>
 <pre><code class="language-jsonc">{
-  &quot;id&quot;: &quot;test-key&quot;,                        // 可选，会出现在报错和审计里
-  &quot;path&quot;: &quot;~/.ssh/test_rsa&quot;,               // 字符串或数组；支持 ~ 与 glob
-  &quot;description&quot;: &quot;测试私钥：只读&quot;,           // 可选，写给人看
+  &quot;id&quot;: &quot;test-key&quot;,                                        // 可选，会出现在报错和审计里
+  &quot;path&quot;: &quot;~/.ssh/test_rsa&quot;,                               // 必写；&quot;*&quot; = 不限路径
+  &quot;description&quot;: &quot;测试私钥：只读&quot;,                           // 可选，写给人看
   &quot;commands&quot;: [
-    { &quot;tools&quot;: [&quot;read_files&quot;], &quot;decision&quot;: &quot;allow&quot; },             // ① 读类工具
-    { &quot;command&quot;: [&quot;cat&quot;,&quot;head&quot;,&quot;stat&quot;], &quot;decision&quot;: &quot;allow&quot; },    // ② 只读命令
-    { &quot;decision&quot;: &quot;deny&quot;, &quot;reason&quot;: &quot;只读文件&quot; }                   // ③ 兜底：其余全拒
+    { &quot;shell_command&quot;: &quot;*&quot;, &quot;cline_tools&quot;: [&quot;read_files&quot;], &quot;decision&quot;: &quot;allow&quot; },   // ① 读类工具
+    { &quot;shell_command&quot;: [&quot;cat&quot;,&quot;head&quot;,&quot;stat&quot;], &quot;cline_tools&quot;: &quot;*&quot;, &quot;decision&quot;: &quot;allow&quot; }, // ② 只读命令
+    { &quot;shell_command&quot;: &quot;*&quot;, &quot;cline_tools&quot;: &quot;*&quot;, &quot;decision&quot;: &quot;deny&quot;, &quot;reason&quot;: &quot;只读文件&quot; } // ③ 兜底
   ]
 }</code></pre>
-<div class="table-wrap"><table><thead><tr><th>写法</th><th>含义</th></tr></thead><tbody><tr><td><code>command: [&quot;rm&quot;,&quot;mv&quot;]</code></td><td>shell 命令：program 名 / argv 前缀（<code>&quot;git status&quot;</code>）/ <code>/正则/</code></td></tr><tr><td><code>tools: [&quot;editor&quot;]</code></td><td>Cline 工具名：<code>read_files</code>、<code>editor</code>、<code>apply_patch</code>、<code>mcp_*</code></td></tr><tr><td><code>command: &quot;*&quot;</code> 或两者都不写</td><td>该 path 下的<strong>任何</strong>操作</td></tr><tr><td>不写 <code>path</code></td><td>不限路径，只按命令匹配（例：<code>sudo</code> 一律拒）</td></tr><tr><td><code>user: [&quot;a@b.com&quot;]</code></td><td>再加一维：只对某用户生效（宿主注入的 email/distinctId，模型改不了）</td></tr><tr><td><code>reason</code></td><td>deny 时回给模型的说明</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>写法</th><th>含义</th></tr></thead><tbody><tr><td><code>&quot;path&quot;: &quot;~/.ssh/**&quot;</code></td><td>路径（<code>~</code> 与 glob 都支持）；<code>&quot;path&quot;: &quot;*&quot;</code> = 不限路径</td></tr><tr><td><code>&quot;shell_command&quot;: [&quot;rm&quot;,&quot;mv&quot;]</code></td><td>shell 命令：program 名 / argv 前缀（<code>&quot;git status&quot;</code>）/ <code>/正则/</code>；<code>&quot;*&quot;</code> = 任意命令</td></tr><tr><td><code>&quot;cline_tools&quot;: [&quot;editor&quot;]</code></td><td>Cline 工具名：<code>read_files</code>、<code>editor</code>、<code>apply_patch</code>、<code>mcp_*</code>；<code>&quot;*&quot;</code> = 任意工具</td></tr><tr><td>两者都是 <code>&quot;*&quot;</code></td><td>该 path 下的<strong>任何</strong>操作</td></tr><tr><td><code>&quot;path&quot;: &quot;*&quot;</code> + <code>shell_command</code></td><td>不限路径，只按命令匹配（例：<code>sudo</code> 一律拒）</td></tr><tr><td><code>user: [&quot;a@b.com&quot;]</code></td><td>再加一维：只对某用户生效（宿主注入的 email/distinctId，模型改不了）</td></tr><tr><td><code>reason</code></td><td>deny 时回给模型的说明</td></tr></tbody></table></div>
+<blockquote><p>三个维度<strong>都建议显式写</strong>：能写 <code>&quot;*&quot;</code> 就别省略（省略虽然等价于 <code>*</code>，但读起来要靠猜）。</p><p>旧键名 <code>command</code> / <code>tools</code> 仍然兼容，新配置请用 <code>shell_command</code> / <code>cline_tools</code>。</p></blockquote>
 <h3 id="4-1-你当前这-12-组-逐条读懂">4.1 你当前这 12 组，逐条读懂</h3>
 <div class="table-wrap"><table><thead><tr><th>#</th><th>id</th><th>path</th><th>效果</th></tr></thead><tbody><tr><td>1</td><td><code>test-key</code></td><td><code>~/.ssh/test_rsa</code></td><td>读放行（<code>read_files</code> + <code>cat/head/stat/…</code>），<strong>其余全拒</strong>（改/删/移/复制外泄）</td></tr><tr><td>2</td><td><code>policy-file</code></td><td><code>…/.cline/permission-policy.json</code></td><td><code>rm/mv/truncate/…</code> 拒；<strong>读、编辑、覆盖放行且不弹窗</strong></td></tr><tr><td>3</td><td><code>policy-dir</code></td><td><code>~/.cline</code></td><td>不许整体删除/改名</td></tr><tr><td>4</td><td><code>ssh-dir-listing</code></td><td><code>~/.ssh</code></td><td><strong>只</strong>放行 <code>ls/stat/file/du</code>（能看清单）；里面的文件归第 5 组管</td></tr><tr><td>5</td><td><code>credentials</code></td><td><code>~/.ssh/**</code>、<code>~/.aws/**</code>、<code>~/.config/gcloud/**</code>、<code>**/.env</code>、<code>**/*.pem</code>、<code>**/id_rsa</code></td><td>一律拒（第 1、4 组先命中，所以不影响 test_rsa 的读与目录清单）</td></tr><tr><td>6</td><td><code>git-hooks</code></td><td><code>**/.git/hooks/**</code></td><td>拒：hook 会在 commit/push 时执行任意代码</td></tr><tr><td>7</td><td><code>system-dirs</code></td><td><code>/etc/**</code>、<code>/usr/**</code>、<code>/System/**</code>、<code>/Library/**</code></td><td><code>rm/mv/chmod/chown/dd/truncate</code> 拒</td></tr><tr><td>8</td><td><code>user-dirs</code></td><td><code>~/Documents/**</code>、<code>~/Desktop/**</code>、<code>~/Downloads/**</code></td><td>往这些地方写（<code>cp/mv/tee/install/ln</code>）先问</td></tr><tr><td>9</td><td><code>prod</code></td><td><code>**/prod/**</code>、<code>**/production/**</code></td><td>一律先问</td></tr><tr><td>10</td><td><code>privilege-escalation</code></td><td>*(无 path)*</td><td><code>sudo</code> / <code>doas</code> / <code>sh -c</code> 一律拒</td></tr><tr><td>11</td><td><code>git-writes</code></td><td>*(无 path)*</td><td><code>git push/reset/rebase</code> 先问</td></tr><tr><td>12</td><td><code>guard-repo</code></td><td><code>…/cline-permission-guard/**</code></td><td>本仓库读/写/删全放行（<strong>放最后</strong>，作为该目录的默认）</td></tr></tbody></table></div>
 <blockquote><p><strong>为什么这个顺序</strong>：path 规则是&quot;先命中先赢&quot;，所以<strong>精确放行必须排在宽泛拒绝前面</strong>。</p><p>例：<code>test-key</code>（放行读）在 <code>credentials</code>（全拒）之前；<code>ssh-dir-listing</code>（放行列目录）也在它之前。</p></blockquote>
@@ -144,14 +145,14 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 <h2 id="7-常见需求怎么做-配方">7. 常见需求怎么做（配方）</h2>
 <p><strong>① 让某个目录随便改、不弹窗</strong></p>
 <pre><code class="language-jsonc">{ &quot;id&quot;: &quot;my-project&quot;, &quot;path&quot;: &quot;~/my-project/**&quot;,
-  &quot;commands&quot;: [{ &quot;decision&quot;: &quot;allow&quot; }] }</code></pre>
+  &quot;commands&quot;: [{ &quot;shell_command&quot;: &quot;*&quot;, &quot;cline_tools&quot;: &quot;*&quot;, &quot;decision&quot;: &quot;allow&quot; }] }</code></pre>
 <blockquote><p>放在 <code>paths</code> 数组<strong>靠后</strong>的位置，这样更严格的规则（凭据、系统目录）仍然优先。</p></blockquote>
 <p><strong>② 让某个文件只读（能看不能改不能删）</strong></p>
 <pre><code class="language-jsonc">{ &quot;id&quot;: &quot;ro-file&quot;, &quot;path&quot;: &quot;/path/to/file&quot;,
   &quot;commands&quot;: [
-    { &quot;tools&quot;: [&quot;read_files&quot;], &quot;decision&quot;: &quot;allow&quot; },
-    { &quot;command&quot;: [&quot;cat&quot;,&quot;head&quot;,&quot;tail&quot;,&quot;stat&quot;,&quot;ls&quot;,&quot;wc&quot;], &quot;decision&quot;: &quot;allow&quot; },
-    { &quot;decision&quot;: &quot;deny&quot;, &quot;reason&quot;: &quot;只读文件&quot; }        // 兜底
+    { &quot;shell_command&quot;: &quot;*&quot;, &quot;cline_tools&quot;: [&quot;read_files&quot;], &quot;decision&quot;: &quot;allow&quot; },
+    { &quot;shell_command&quot;: [&quot;cat&quot;,&quot;head&quot;,&quot;tail&quot;,&quot;stat&quot;,&quot;ls&quot;,&quot;wc&quot;], &quot;cline_tools&quot;: &quot;*&quot;, &quot;decision&quot;: &quot;allow&quot; },
+    { &quot;shell_command&quot;: &quot;*&quot;, &quot;cline_tools&quot;: &quot;*&quot;, &quot;decision&quot;: &quot;deny&quot;, &quot;reason&quot;: &quot;只读文件&quot; }   // 兜底
   ] }</code></pre>
 <p><strong>③ 放开某程序的内联代码，但代码照样被扫</strong></p>
 <pre><code class="language-jsonc">&quot;deny_uninspectable&quot;: true,
@@ -161,12 +162,12 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 <blockquote><p>白名单越宽=信任越多。优先写具体命令（<code>&quot;mvn test&quot;</code>），别写裸 <code>&quot;mvn&quot;</code>。</p></blockquote>
 <p><strong>⑤ 只允许看目录、不许读内容</strong></p>
 <pre><code class="language-jsonc">{ &quot;id&quot;: &quot;dir-listing&quot;, &quot;path&quot;: &quot;~/.ssh&quot;,
-  &quot;commands&quot;: [{ &quot;command&quot;: [&quot;ls&quot;,&quot;stat&quot;,&quot;file&quot;,&quot;du&quot;], &quot;decision&quot;: &quot;allow&quot; }] }</code></pre>
+  &quot;commands&quot;: [{ &quot;shell_command&quot;: [&quot;ls&quot;,&quot;stat&quot;,&quot;file&quot;,&quot;du&quot;], &quot;cline_tools&quot;: &quot;*&quot;, &quot;decision&quot;: &quot;allow&quot; }] }</code></pre>
 <p><strong>⑥ 给某个 MCP 工具加确认</strong></p>
 <pre><code class="language-jsonc">{ &quot;id&quot;: &quot;mcp-extra&quot;, &quot;path&quot;: &quot;**/prod/**&quot;,
-  &quot;commands&quot;: [{ &quot;tools&quot;: [&quot;mcp_filesystem_*&quot;], &quot;decision&quot;: &quot;ask&quot; }] }</code></pre>
+  &quot;commands&quot;: [{ &quot;shell_command&quot;: &quot;*&quot;, &quot;cline_tools&quot;: [&quot;mcp_filesystem_*&quot;], &quot;decision&quot;: &quot;ask&quot; }] }</code></pre>
 <p><strong>⑦ 按用户区分</strong>（host 注入的 email，模型改不了）</p>
-<pre><code class="language-jsonc">{ &quot;command&quot;: [&quot;rm&quot;], &quot;user&quot;: [&quot;alice@corp.com&quot;], &quot;decision&quot;: &quot;allow&quot; }</code></pre>
+<pre><code class="language-jsonc">{ &quot;shell_command&quot;: [&quot;rm&quot;], &quot;cline_tools&quot;: &quot;*&quot;, &quot;user&quot;: [&quot;alice@corp.com&quot;], &quot;decision&quot;: &quot;allow&quot; }</code></pre>
 <p><strong>⑧ 临时停用 / 恢复（立即生效，不用重启）</strong></p>
 <pre><code class="language-bash">mv ~/.cline/permission-policy.json ~/.cline/permission-policy.json.off   # 停用
 mv ~/.cline/permission-policy.json.off ~/.cline/permission-policy.json   # 恢复</code></pre>
