@@ -38,15 +38,17 @@ move() {
 
 # 1) 插件（两种安装形态都覆盖）
 move "$CLINE_DIR/plugins/cline-permission-guard"
+# 注意：用 if 而不是 `[ -e x ] && move x` —— 在 `set -e` 下，前者失败会让脚本直接退出。
+shopt -s nullglob
 for dir in "$CLINE_DIR"/plugins/_installed/local/cline-permission-guard-*; do
-	[ -e "$dir" ] && move "$dir"
+	move "$dir"
 done
 
 # 2) 策略（含历史备份）
 if [ "$KEEP_POLICY" -eq 0 ]; then
 	move "$CLINE_DIR/permission-policy.json"
 	for file in "$CLINE_DIR"/permission-policy.json.bak-*; do
-		[ -e "$file" ] && move "$file"
+		move "$file"
 	done
 fi
 
@@ -54,6 +56,7 @@ fi
 if [ "$PURGE_AUDIT" -eq 1 ]; then
 	move "$CLINE_DIR/permission-audit.jsonl"
 fi
+shopt -u nullglob
 
 echo
 echo "已卸载。接下来："
