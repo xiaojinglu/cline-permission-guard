@@ -234,6 +234,11 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 <p><strong>⑧ 临时停用 / 恢复（立即生效，不用重启）</strong></p>
 <pre><code class="language-bash">mv ~/.cline/permission-policy.json ~/.cline/permission-policy.json.off   # 停用
 mv ~/.cline/permission-policy.json.off ~/.cline/permission-policy.json   # 恢复</code></pre>
+<p><strong>⑨ 彻底卸载（可回滚）</strong></p>
+<pre><code class="language-bash">bash ~/cline-permission-guard/scripts/uninstall.sh              # 卸插件 + 策略（审计日志保留）
+bash ~/cline-permission-guard/scripts/uninstall.sh --purge-audit # 连审计日志一起移走
+bash ~/cline-permission-guard/scripts/uninstall.sh --keep-policy # 只卸插件</code></pre>
+<blockquote><p><strong>必须由你在终端跑</strong>：guard 的 <code>policy-file</code> / <code>policy-dir</code> 组会拦住模型对策略文件的 <code>mv</code>/<code>rm</code>，</p><p>连&quot;执行一个含该路径的脚本&quot;都会被内容扫描拦掉 —— 这正是它该有的行为（模型不能自己关掉守卫）。</p><p>脚本把东西 move 到 <code>~/.cline/_uninstalled/permission-guard-&lt;时间戳&gt;/</code>，输出里带回滚命令。</p></blockquote>
 <p><strong>⑨ 只允许解释器（python / sh / java …）碰某个文件</strong></p>
 <p>先记住一件事：<code>cline_tools</code> <strong>只看得到工具名</strong>（<code>run_commands</code> 是一个工具，看不到里面是 <code>cat</code> 还是 <code>rm</code>）， 所以「哪种程序能碰」只能写在 <code>shell_commands</code> 里；<code>cline_tools</code> 里的 <code>run_commands</code> 只影响 「文件工具 / 脚本内容里出现的路径」这一层。</p>
 <pre><code class="language-jsonc">{ &quot;id&quot;: &quot;interpreters-only&quot;, &quot;path&quot;: &quot;~/.ssh/test_rsa&quot;,

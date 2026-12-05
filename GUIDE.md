@@ -467,6 +467,16 @@ mv ~/.cline/permission-policy.json ~/.cline/permission-policy.json.off   # 停�
 mv ~/.cline/permission-policy.json.off ~/.cline/permission-policy.json   # 恢复
 ```
 
+**⑨ 彻底卸载（可回滚）**
+```bash
+bash ~/cline-permission-guard/scripts/uninstall.sh              # 卸插件 + 策略（审计日志保留）
+bash ~/cline-permission-guard/scripts/uninstall.sh --purge-audit # 连审计日志一起移走
+bash ~/cline-permission-guard/scripts/uninstall.sh --keep-policy # 只卸插件
+```
+> **必须由你在终端跑**：guard 的 `policy-file` / `policy-dir` 组会拦住模型对策略文件的 `mv`/`rm`，
+> 连"执行一个含该路径的脚本"都会被内容扫描拦掉 —— 这正是它该有的行为（模型不能自己关掉守卫）。
+> 脚本把东西 move 到 `~/.cline/_uninstalled/permission-guard-<时间戳>/`，输出里带回滚命令。
+
 **⑨ 只允许解释器（python / sh / java …）碰某个文件**
 
 先记住一件事：`cline_tools` **只看得到工具名**（`run_commands` 是一个工具，看不到里面是 `cat` 还是 `rm`），
