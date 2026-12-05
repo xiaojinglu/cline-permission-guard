@@ -1,0 +1,286 @@
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { loadPolicySync } from "../src/config";
+import { PermissionGuard } from "../src/guard";
+import { tempWorkspace, testEnv } from "./helpers";
+
+const home = tempWorkspace("lvl-home-");
+const workspace = tempWorkspace("lvl-ws-");
+const env = { ...testEnv, HOME: home } as Record<string, string | undefined>;
+mkdirSync(join(workspace, ".cline"), { recursive: true });
+
+const POLICY_FILE = join(workspace, ".cline/permission-policy.json");
+const TARGET = join(workspace, "data.txt");
+
+function writeConfig(config: unknown): void {
+	writeFileSync(POLICY_FILE, JSON.stringify(config), "utf8");
+}
+
+function load(paths: unknown[], levels?: unknown): PermissionGuard {
+	writeConfig({
+		version: 4,
+		defaults: { decision: "ask", unanalyzable: "ask" },
+		allow_auto_approve: true,
+		...(levels ? { levels } : {}),
+		paths,
+	});
+	return new PermissionGuard({
+		workspaceRoot: workspace,
+		home,
+		env,
+		identity: { osUser: "tester" },
+	});
+}
+
+function decide(
+	paths: unknown[],
+	toolName: string,
+	input: unknown,
+	levels?: unknown,
+) {
+	return load(paths, levels).evaluate({ toolName, input }).result;
+}
+
+/** 只解析配置（拿 errors / rules），不跑判定。 */
+function policyOf(config: unknown) {
+	writeConfig(config);
+	return loadPolicySync({
+		workspaceRoot: workspace,
+		home,
+		cwd: workspace,
+		env,
+		configPaths: [{ path: POLICY_FILE, sourceRank: 100 }],
+	}).policy;
+}
+
+describe("v4 档位：read_only", () => {
+	const paths = [{ id: "t", path: TARGET, level: "read_only" }];
+
+	test("读命令放行", () => {
+		expect(decide(paths, "run_commands", `cat ${TARGET}`).decision).toBe("allow");
+		expect(decide(paths, "run_commands", `ls -la ${TARGET}`).decision).toBe(
+			"allow",
+		);
+		expect(decide(paths, "run_commands", `grep x ${TARGET}`).decision).toBe(
+			"allow",
+		);
+	});
+
+	test("写命令与删命令都拒（且不是 ask）", () => {
+		for (const command of [
+			`rm -f ${TARGET}`,
+			`mv ${TARGET} /tmp/x`,
+			`truncate -s 0 ${TARGET}`,
+			`cp ${TARGET} /tmp/x`,
+			`sed -i s/a/b/ ${TARGET}`,
+			`chmod 644 ${TARGET}`,
+			`tee ${TARGET}`,
+		]) {
+			expect(decide(paths, "run_commands", command).decision).toBe("deny");
+		}
+	});
+
+	test("没列进 allow 的命令一律 deny（I2：全覆盖，而不是落到 ask）", () => {
+		const result = decide(paths, "run_commands", `some-new-tool ${TARGET}`);
+		expect(result.decision).toBe("deny");
+		expect(result.ruleId).toBe("t.shell[1]");
+	});
+
+	test("工具维度：read_files 放行，editor 拒", () => {
+		expect(
+			decide(paths, "read_files", { files: [{ path: TARGET }] }).decision,
+		).toBe("allow");
+		expect(
+			decide(paths, "editor", { path: TARGET, new_text: "x" }).decision,
+		).toBe("deny");
+	});
+});
+
+describe("v4 档位：write（可写不可删）", () => {
+	const paths = [{ id: "w", path: TARGET, level: "write" }];
+
+	test("读与写都放行", () => {
+		for (const command of [
+			`cat ${TARGET}`,
+			`cp ${TARGET} /tmp/x`,
+			`cp /tmp/x ${TARGET}`,
+			`touch ${TARGET}`,
+			`chmod 644 ${TARGET}`,
+		]) {
+			expect(decide(paths, "run_commands", command).decision).toBe("allow");
+		}
+	});
+
+	test("删一律拒：rm / mv / truncate / unlink / find -delete", () => {
+		for (const command of [
+			`rm -f ${TARGET}`,
+			`mv ${TARGET} /tmp/x`,
+			`truncate -s 0 ${TARGET}`,
+			`unlink ${TARGET}`,
+			`find ${workspace} -name data.txt -delete`,
+		]) {
+			expect(decide(paths, "run_commands", command).decision).toBe("deny");
+		}
+	});
+
+	test("工具维度：editor 放行；apply_patch 改内容放行、删文件拒", () => {
+		expect(
+			decide(paths, "editor", { path: TARGET, new_text: "x" }).decision,
+		).toBe("allow");
+
+		const update = [
+			"*** Begin Patch",
+			`*** Update File: ${TARGET}`,
+			"@@",
+			"-a",
+			"+b",
+			"*** End Patch",
+		].join("\n");
+		expect(decide(paths, "apply_patch", { input: update }).decision).toBe(
+			"allow",
+		);
+
+		const remove = [
+			"*** Begin Patch",
+			`*** Delete File: ${TARGET}`,
+			"*** End Patch",
+		].join("\n");
+		expect(decide(paths, "apply_patch", { input: remove }).decision).toBe(
+			"deny",
+		);
+	});
+});
+
+describe("v4 档位：delete / no_read", () => {
+	test("delete 档连 rm / mv / apply_patch 删除都放行", () => {
+		const paths = [{ id: "d", path: TARGET, level: "delete" }];
+		expect(decide(paths, "run_commands", `rm -f ${TARGET}`).decision).toBe(
+			"allow",
+		);
+		expect(decide(paths, "run_commands", `mv ${TARGET} /tmp/x`).decision).toBe(
+			"allow",
+		);
+		const remove = [
+			"*** Begin Patch",
+			`*** Delete File: ${TARGET}`,
+			"*** End Patch",
+		].join("\n");
+		expect(decide(paths, "apply_patch", { input: remove }).decision).toBe(
+			"allow",
+		);
+	});
+
+	test("no_read 档连 ls / cat / read_files 都拒", () => {
+		const paths = [{ id: "n", path: TARGET, level: "no_read" }];
+		for (const command of [`ls ${TARGET}`, `cat ${TARGET}`, `stat ${TARGET}`]) {
+			expect(decide(paths, "run_commands", command).decision).toBe("deny");
+		}
+		expect(
+			decide(paths, "read_files", { files: [{ path: TARGET }] }).decision,
+		).toBe("deny");
+	});
+});
+
+
+describe("v4 不变量与校验", () => {
+	const paths = [{ id: "t", path: TARGET, level: "read_only" }];
+
+	test("I3：档位内看不透的输入强制 deny（不是 ask）", () => {
+		const result = decide(paths, "run_commands", `cat $(echo ${TARGET})`);
+		expect(result.decision).toBe("deny");
+	});
+
+	test("未知档位 → 配置错误（fail-closed）", () => {
+		const policy = policyOf({
+			paths: [{ id: "x", path: TARGET, level: "nope" }],
+		});
+		expect(policy.errors.join(" ")).toContain("未定义的档位");
+	});
+
+	test("level 与内联规则混用 → 配置错误", () => {
+		const policy = policyOf({
+			paths: [
+				{
+					id: "mixed",
+					path: TARGET,
+					level: "read_only",
+					shell_commands: [{ match: ["cat"], decision: "allow" }],
+				},
+			],
+		});
+		expect(policy.errors.join(" ")).toContain("不能同时写");
+	});
+
+	test("levels 里写 decision / ask → 配置错误（I1）", () => {
+		const policy = policyOf({
+			levels: { read_only: { shell_commands: ["cat"], decision: "ask" } },
+			paths: [{ id: "x", path: TARGET, level: "read_only" }],
+		});
+		expect(policy.errors.join(" ")).toContain("只产出 allow/deny");
+	});
+
+	test("用户可以覆盖内置档位的清单（C1：覆盖而不是追加）", () => {
+		const levels = { read_only: { shell_commands: ["cat", "md5"] } };
+		expect(
+			decide(paths, "run_commands", `md5 ${TARGET}`, levels).decision,
+		).toBe("allow");
+		// 覆盖后内置的 `head` 不在名单里了
+		expect(
+			decide(paths, "run_commands", `head ${TARGET}`, levels).decision,
+		).toBe("deny");
+	});
+
+	test("custom 档仍然可以用 ask（唯一允许 ask 的地方）", () => {
+		const custom = [
+			{
+				id: "c",
+				path: TARGET,
+				level: "custom",
+				shell_commands: [
+					{ match: ["cat"], decision: "allow" },
+					{ match: "*", decision: "ask" },
+				],
+			},
+		];
+		expect(decide(custom, "run_commands", `cat ${TARGET}`).decision).toBe(
+			"allow",
+		);
+		expect(decide(custom, "run_commands", `rm -f ${TARGET}`).decision).toBe(
+			"ask",
+		);
+	});
+
+	test("同一路径按书写顺序先命中先赢（C8）", () => {
+		const stacked = [
+			{ id: "strict", path: TARGET, level: "read_only" },
+			{ id: "loose", path: TARGET, level: "delete" },
+		];
+		expect(decide(stacked, "run_commands", `rm -f ${TARGET}`).decision).toBe(
+			"deny",
+		);
+		const reversed = [
+			{ id: "loose", path: TARGET, level: "delete" },
+			{ id: "strict", path: TARGET, level: "read_only" },
+		];
+		expect(decide(reversed, "run_commands", `rm -f ${TARGET}`).decision).toBe(
+			"allow",
+		);
+	});
+
+	test("v3 内联规则仍然可用（向后兼容）", () => {
+		const v3 = [
+			{
+				id: "v3",
+				path: TARGET,
+				shell_commands: [
+					{ match: ["cat"], decision: "allow" },
+					{ match: "*", decision: "ask" },
+				],
+			},
+		];
+		expect(decide(v3, "run_commands", `cat ${TARGET}`).decision).toBe("allow");
+		expect(decide(v3, "run_commands", `rm -f ${TARGET}`).decision).toBe("ask");
+	});
+});
+

@@ -194,7 +194,28 @@ else if (policy.autoApprove === false) await this.requestToolApproval(...); // �
 }
 ```
 
-### path 优先的写法（推荐，v3）
+### v4 档位制（推荐）
+
+`path` 只写档位名，命令/工具/API 清单集中在全局 `levels` 里：
+
+```jsonc
+"paths": [
+  { "path": "~/.ssh/id_rsa", "level": "read_only" },       // 读放行，改/删/复制全拒
+  { "path": "~/.ssh/**",     "level": "no_read"    },       // 整个目录不可读
+  { "path": "~/.cline/permission-policy.json", "level": "write" },  // 可写不可删
+  { "path": "~/work/**",     "level": "delete"    },       // 全放行
+  { "path": "**/prod/**", "level": "custom",               // ask 只能走 custom
+    "shell_commands": [{ "match": "*", "decision": "ask" }] }
+]
+```
+
+四条不变量：**四档只产出 allow/deny**（ask 会让"只读"变"可写"）、**档位全覆盖**（未列入即拒）、
+**档位内 `unanalyzable` 强制 deny**、**`write` 不含 delete**。
+档位可覆盖（`levels.read_only.shell_commands.allow`），但**不许写 `decision`/`ask`**。
+完整示例：`examples/permission-policy.v4.json`；迁移：`bun scripts/migrate-policy.ts <file> --levels`。
+详见 `GUIDE.md` §4.0。
+
+### path 优先的写法（v3，仍支持）
 
 先 `path`，再把两个维度各自的权限列出来；每个数组从上往下读就是优先级：
 
@@ -587,7 +608,7 @@ tail -f ~/.cline/permission-audit.jsonl
 ```bash
 cd ~/cline-permission-guard
 
-# 1) 单测（180 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防演练）
+# 1) 单测（197 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防演练 / 档位）
 bun test
 bun test test/paths.test.ts          # 只看 path 相关
 bun test test/extract-paths.test.ts  # 只看各工具的路径抽取

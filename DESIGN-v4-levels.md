@@ -1,6 +1,7 @@
 # 设计提案：v4「档位制」权限模型
 
-> 状态：**待确认**（本文件只是方案，代码仍为 v3）
+> 状态：**Phase 1 已实现**（v4 档位制可用：`levels` + `paths[].level` + I1–I4 校验 + 迁移脚本）。
+> Phase 2（按档位的 `apis` 白名单判定脚本内容）待做。
 > 起因：v3 的 `paths[].shell_commands/cline_tools` 能表达任意 allow/ask/deny 组合，但
 > ① 每个 path 都要重复抄一份命令/工具列表；② 档位语义不明确，`ask` 会让"只读"变成"可写"。
 

@@ -44,6 +44,34 @@ export interface Evaluation {
 	enabled: boolean;
 }
 
+/** `apply_patch` 的补丁正文（两种入参形态）。 */
+function patchTextOf(input: unknown): string {
+	if (typeof input === "string") {
+		return input;
+	}
+	const record =
+		input && typeof input === "object"
+			? (input as Record<string, unknown>)
+			: undefined;
+	return typeof record?.input === "string" ? record.input : "";
+}
+
+/**
+ * 该规则所属档位是否允许删除。
+ * 没有 `level`（v3 内联规则 / custom）= 用户自己负责，视为允许。
+ */
+function ruleAllowsDelete(policy: Policy, ruleId?: string): boolean {
+	if (!ruleId) {
+		return false;
+	}
+	const rule = policy.rules.find((entry) => entry.id === ruleId);
+	if (!rule?.level) {
+		return true;
+	}
+	return policy.levelAllowsDelete?.[rule.level] ?? false;
+}
+
+
 /**
  * The policy engine facade shared by the SDK plugin and the file-based hook.
  * Re-reads the config whenever a config file's mtime/size changes.
@@ -298,7 +326,7 @@ export class PermissionGuard {
 			}
 		}
 
-		const result = decide({
+		let result = decide({
 			toolName: options.toolName,
 			subjects: extraction.subjects,
 			identity: this.options.identity ?? {},
@@ -306,6 +334,36 @@ export class PermissionGuard {
 			policy,
 			violations,
 		});
+
+		// v4：`apply_patch` 的 Delete File / Move to 需要"可删"档位 —— 否则 write 档
+		// 只要用 apply_patch 就能删文件，档位形同虚设。
+		if (
+			options.toolName === "apply_patch" &&
+			/\*\*\*\s*(?:Delete File|Move to)\s*:/.test(patchTextOf(options.input))
+		) {
+			const offending = result.perSubject.some(
+				(entry) =>
+					entry.subject.kind === "path" &&
+					!ruleAllowsDelete(policy, entry.ruleId),
+			);
+			if (offending) {
+				violations.push({
+					decision: "deny",
+					ruleId: "patch-needs-delete-level",
+					reason:
+						"apply_patch 的 Delete File / Move to 需要「可删」档位（delete），当前档位只能写",
+				});
+				result = decide({
+					toolName: options.toolName,
+					subjects: extraction.subjects,
+					identity: this.options.identity ?? {},
+					opaque: extraction.opaque,
+					policy,
+					violations,
+				});
+			}
+		}
+
 		return {
 			result,
 			policy,

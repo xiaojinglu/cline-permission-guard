@@ -286,6 +286,8 @@ export function decide(options: DecideOptions): DecisionResult {
 		{ kind: "tool", name: toolName },
 	];
 	const perSubject: SubjectDecision[] = [];
+	/** 本次调用命中的规则是否来自某档位（v4：档位内 unanalyzable 强制 deny）。 */
+	let matchedLevel: string | undefined;
 
 	for (const subject of subjects) {
 		let hit: Rule | undefined;
@@ -294,6 +296,9 @@ export function decide(options: DecideOptions): DecisionResult {
 				hit = rule;
 				break;
 			}
+		}
+		if (hit?.level) {
+			matchedLevel ??= hit.level;
 		}
 		// The implicit tool subject is neutral when we already evaluated the
 		// concrete paths/commands, otherwise it carries the default decision.
@@ -315,8 +320,12 @@ export function decide(options: DecideOptions): DecisionResult {
 	}
 
 	const opaque = options.opaque ?? [];
+	// I3：档位内不允许用 ask 穿透 —— 看不透的输入在档位里一律 deny。
+	const unanalyzableDecision: Decision = matchedLevel
+		? "deny"
+		: policy.defaults.unanalyzable;
 	if (opaque.length > 0) {
-		decision = stricter(decision, policy.defaults.unanalyzable);
+		decision = stricter(decision, unanalyzableDecision);
 	}
 
 	// Content-level findings (script scan / uninspectable execution) are hard
@@ -340,8 +349,10 @@ export function decide(options: DecideOptions): DecisionResult {
 	if (decisive?.reason) {
 		reasons.push(decisive.reason);
 	}
-	if (opaque.length > 0 && policy.defaults.unanalyzable === decision) {
-		reasons.push(`unanalyzable input (${opaque.join("; ")})`);
+	if (opaque.length > 0 && unanalyzableDecision === decision) {
+		reasons.push(
+			`unanalyzable input (${opaque.join("; ")})${matchedLevel ? ` — 档位 ${matchedLevel} 内强制 deny` : ""}`,
+		);
 	}
 
 	return {

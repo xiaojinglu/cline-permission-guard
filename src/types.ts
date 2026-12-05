@@ -38,6 +38,8 @@ export interface Rule {
 	tools?: string[];
 	/** 这条规则只作用于哪类主体（`shell_commands` / `cline_tools` 生成时使用）。 */
 	subjectKind?: "path" | "command";
+	/** 这条规则来自哪个档位（v4 档位制；`undefined` = v3 内联规则 / custom）。 */
+	level?: string;
 	/** Higher wins. Ties are broken by source (project config beats global) then by order. */
 	priority?: number;
 	/** Human readable reason, shown to the model when the rule denies. */
@@ -64,6 +66,23 @@ export interface AuditConfig {
 	path?: string;
 	/** Truncate long commands/paths in the log. Default 2000. */
 	maxFieldLength?: number;
+}
+
+/**
+ * v4「档位」定义：只描述"允许什么"，不允许写 decision（I1：四档只产出 allow/deny）。
+ * 展开时自动补一层 `match: "*" → deny`（I2：全覆盖）。
+ */
+export interface LevelDefinition {
+	description?: string;
+	/** 允许的 shell 命令 pattern（与 v3 `match` 同构）。 */
+	shellCommands: { allow: string[] };
+	/** 允许的 Cline 工具名（glob）。 */
+	clineTools: { allow: string[] };
+	/**
+	 * 脚本内容里允许出现的 API（Phase 2 使用；白名单语义：未列出即拒）。
+	 * 按语言分节。
+	 */
+	apis?: Record<string, { allow: string[] }>;
 }
 
 export interface Policy {
@@ -94,6 +113,10 @@ export interface Policy {
 	denyDestructiveScripts: boolean;
 	/** Deny direct execution of files that are not readable text (compiled binaries, build artefacts). */
 	denyUnscannedExecution: boolean;
+	/** v4：合并后的档位表（内置 + 用户覆盖）。 */
+	levels?: Record<string, LevelDefinition>;
+	/** v4：档位名 → 该档位是否允许删除（apply_patch 的 Delete/Move 用）。 */
+	levelAllowsDelete?: Record<string, boolean>;
 	/** When `denyDeepCommands` is on, these command matchers stay allowed (`["git status", "git diff"]`). */
 	deepCommandAllowlist: string[];
 	/** Path globs whose scripts are not content-scanned (trusted/vendored code, this repo). */

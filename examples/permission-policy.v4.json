@@ -1,0 +1,69 @@
+{
+	"// 这是什么": "v4 档位制示例：path 只写档位名，命令/工具/API 清单集中在 levels 里（内置四档可直接用，也可覆盖）。",
+	"// 四档语义": "no_read(不可读) ⊂ read_only(只读) ⊂ write(可写但不可删) ⊂ delete(可删)。四档只产出 allow/deny，永不 ask。",
+	"// 想要 ask 怎么办": "用 level: \"custom\" 并自己写 shell_commands / cline_tools（等价的 v3 写法）。",
+	"version": 4,
+
+	"defaults": {
+		"// decision": "没有任何规则命中时的决策；档位内的路径不受它影响（档位自带兜底 deny）",
+		"decision": "ask",
+		"// unanalyzable": "档位内的不可解析输入会被强制 deny（I3），这里只影响非档位路径",
+		"unanalyzable": "ask",
+		"case_insensitive": "auto"
+	},
+
+	"allow_auto_approve": true,
+	"on_config_error": "deny_all",
+	"rewrite_paths": false,
+	"audit": { "enabled": true, "path": "~/.cline/permission-audit.jsonl" },
+
+	"// 内容扫描": "档位管「谁碰」，内容扫描管「通过脚本间接碰」；Phase 2 会按档位的 apis 白名单细化。",
+	"scan_scripts": true,
+	"on_unreadable_script": "deny",
+	"deny_destructive_scripts": true,
+	"deny_uninspectable": true,
+	"uninspectable_allowlist": ["python", "python3"],
+	"deny_unscanned_execution": true,
+	"deny_deep_commands": true,
+	"deep_command_allowlist": ["git", "bun"],
+	"scan_ignore": [],
+
+	"// levels（可选）": "内置四档已经覆盖常见场景；要改清单就在这里覆盖同名档位（覆盖=替换，不需要写全量）。不允许写 decision/ask。",
+	"levels": {
+		"read_only": {
+			"// 说明": "示例：把 du/df 也纳入只读（内置已经有了，这里只是演示覆盖写法）",
+			"shell_commands": {
+				"allow": [
+					"cat",
+					"head",
+					"tail",
+					"less",
+					"stat",
+					"ls",
+					"du",
+					"df",
+					"grep",
+					"rg",
+					"wc",
+					"file",
+					"jq"
+				]
+			}
+		}
+	},
+
+	"// paths": "一行一个档位；顺序=优先级（先命中先赢），所以精确放行写在宽泛拒绝之前。",
+	"paths": [
+		{ "// 只读私钥": "读/stat 放行，改/删/复制一律 deny", "path": "~/.ssh/id_rsa", "level": "read_only" },
+		{ "// 凭据目录": "整个目录不可读（上一组先命中，所以不影响 id_rsa）", "path": "~/.ssh/**", "level": "no_read" },
+		{ "// 策略文件": "可读可编辑，但不可删/移（write = 可写不可删）", "path": "~/.cline/permission-policy.json", "level": "write" },
+		{ "// 自己的项目": "全放行（含删除）", "path": "~/projects/my-app/**", "level": "delete" },
+		{
+			"// 生产配置": "需要人工确认 → 只能用 custom（唯一允许 ask 的地方）",
+			"path": ["**/prod/**", "**/production/**"],
+			"level": "custom",
+			"shell_commands": [{ "match": "*", "decision": "ask" }],
+			"cline_tools": [{ "match": "*", "decision": "ask" }]
+		}
+	]
+}

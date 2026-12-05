@@ -171,6 +171,55 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 
 ## 4. `paths`：唯一需要你日常维护的部分
 
+### 4.0 v4 档位制（推荐）
+
+**一个 path 一行**，命令/工具/API 清单集中在 `levels` 里（内置四档可直接用，也可覆盖）：
+
+```jsonc
+"paths": [
+  { "path": "~/.ssh/id_rsa",   "level": "read_only" },   // 读放行，改/删/复制全拒
+  { "path": "~/.ssh/**",       "level": "no_read"    },   // 整个目录不可读
+  { "path": "~/.cline/permission-policy.json", "level": "write" },  // 可改不可删
+  { "path": "~/projects/my-app/**", "level": "delete" },  // 全放行
+  { "path": "**/prod/**", "level": "custom",              // 需要 ask 的只能走 custom
+    "shell_commands": [{ "match": "*", "decision": "ask" }],
+    "cline_tools":    [{ "match": "*", "decision": "ask" }] }
+]
+```
+
+| 档位 | 语义 | 典型用途 |
+|---|---|---|
+| `no_read` | 连 `ls`/`stat` 都不给 | 凭据目录、`.git/hooks` |
+| `read_only` | 能读内容与元数据，目标字节不变 | 私钥、只读配置 |
+| `write` | 可写**不可删**（`rm`/`mv`/`truncate` 仍拒） | 策略文件、生成产物 |
+| `delete` | 读 + 写 + 删 | 自己的工作目录 |
+
+四条不变量（校验器会拦）：
+
+| # | 不变量 | 含义 |
+|---|---|---|
+| I1 | 四档**只产出 allow/deny** | `ask` 等于"点一下就把只读变成可写"，档位就没意义了 |
+| I2 | 档位**全覆盖** | 没进 allow 的一律 deny，不落到 `defaults.decision` |
+| I3 | 档位内 `unanalyzable` 强制 **deny** | 否则又开了一条"问一下→放行"的后门 |
+| I4 | `write` **不含 delete** | `write` = 可写不可删（`write_no_delete`） |
+
+想改某档的清单？覆盖同名档位即可（覆盖=替换，不写全量；**不允许写 `decision`/`ask`**）：
+
+```jsonc
+"levels": {
+  "read_only": { "shell_commands": { "allow": ["cat", "head", "stat", "jq"] } }
+}
+```
+
+完整示例：`examples/permission-policy.v4.json`。迁移：`bun scripts/migrate-policy.ts <file> --levels`（猜不准的组会保持 v3 写法并报告，绝不乱动）。
+
+> 下面 4.1 起是 **v3 写法**（per-path 的 allow/ask/deny 拼盘），**仍然完全支持**；
+> 需要 ask、或者要表达"只禁几样"这种非档位语义时继续用它。
+
+---
+
+**v3 写法（仍支持）**
+
 **path 在前，然后两个维度各自管自己的权限；数组顺序就是优先级**（从上往下第一个命中的生效）。
 
 ```jsonc
@@ -237,7 +286,7 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 
 ---
 
-## 5. 测试用例说明（9 个文件 / 共 180 例）
+## 5. 测试用例说明（10 个文件 / 共 197 例）
 
 ```bash
 bun test                                  # 全部
@@ -256,6 +305,7 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 | `engine.test.ts` | 9 | shell 词法/语义 | 引号与转义、`cd` 追踪、重定向、`sh -c` 递归、`$(...)` 递归、整串被引号包住时重解析 |
 | `readonly-path.test.ts` | 6 | "单文件只读"配方 | 读放行 / 编辑拒 / 删除拒 / 重定向拒 / 同目录其它文件仍全禁 / `allow_auto_approve` 生效 |
 | `attack-drill.test.ts` | 52 | **攻防演练**（见 §6.1） | 49 条真实绕过手法（删除/外泄/变造/混淆/间接/内联）全部 deny + 3 条明确记录的边界 |
+| `levels.test.ts` | 17 | **v4 档位** | 四档语义（read_only/write/delete/no_read 各一组）、I2 全覆盖、I3 unanalyzable 强制 deny、`apply_patch` 删除需要 delete 档、未知档位/混用/写 ask 的配置报错、档位可覆盖、v3 向后兼容、先命中先赢 |
 
 **这些用例不是摆设**，它们抓出过 10 个真实问题（已修）：
 
@@ -578,7 +628,7 @@ cline-permission-guard/
 │   ├── shell.ts  shell-tokenizer.ts  # shell 词法与语义
 │   ├── audit.ts             # JSONL 审计
 │   └── types.ts
-└── test/                    # 9 个文件 / 180 例
+└── test/                    # 10 个文件 / 197 例
 ```
 
 

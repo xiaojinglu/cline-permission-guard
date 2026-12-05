@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { BUILTIN_LEVELS, CUSTOM_LEVEL } from "./levels";
 import { canonicalizePattern } from "./paths";
-import type { Decision, Policy, Rule } from "./types";
+import type { Decision, LevelDefinition, Policy, Rule } from "./types";
 
 const GLOBAL_CONFIG_FILENAME = "permission-policy.json";
 export const CONFIG_ENV_VAR = "CLINE_PERMISSION_GUARD_CONFIG";
@@ -211,12 +212,123 @@ function normalizeMatchers(value: unknown): string[] | undefined {
  * - `shell_command` 匹配 shell 命令（旧名 `command` 仍兼容）。
  * - `cline_tools` 匹配 Cline 工具名（旧名 `tools` 仍兼容）。
  */
+/** 档位里的 allow 列表：字符串 / 数组 / `"*"`（= 空，交给兜底 deny）。 */
+function asAllowList(value: unknown): string[] | undefined {
+	if (value === undefined) {
+		return [];
+	}
+	if (typeof value === "string") {
+		return value === ANY ? [] : [value];
+	}
+	if (!Array.isArray(value)) {
+		return undefined;
+	}
+	const out = value.filter((entry): entry is string => typeof entry === "string");
+	return out.includes(ANY) ? [] : out;
+}
+
+/**
+ * 合并用户自定义的 `levels`（C1：允许覆盖内置档位）。
+ * 缺 `shell_commands`/`cline_tools` 时继承内置同名档位；写 `decision`/`ask` 直接报错（I1）。
+ */
+function mergeLevels(
+	raw: unknown,
+	file: ConfigFile,
+	errors: string[],
+	out: Record<string, LevelDefinition>,
+): void {
+	if (raw === undefined) {
+		return;
+	}
+	if (typeof raw !== "object" || raw === null) {
+		errors.push(`${file.path}: "levels" 必须是对象`);
+		return;
+	}
+	for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
+		if (name === CUSTOM_LEVEL) {
+			errors.push(
+				`${file.path}: "custom" 是保留名，不要定义（它表示"用内联规则"）`,
+			);
+			continue;
+		}
+		if (typeof value !== "object" || value === null) {
+			errors.push(`${file.path}: levels.${name} 必须是对象`);
+			continue;
+		}
+		const record = value as Record<string, unknown>;
+		if ("decision" in record || "ask" in record) {
+			errors.push(
+				`${file.path}: levels.${name} 不能写 decision / ask —— 四档只产出 allow/deny（要 ask 请用 level: "custom"）`,
+			);
+			continue;
+		}
+		const base = out[name] ?? BUILTIN_LEVELS[name];
+		// 允许 `"shell_commands": ["cat"]` 和 `"shell_commands": { "allow": ["cat"] }` 两种写法。
+		const pickAllow = (value: unknown): unknown => {
+			if (Array.isArray(value) || typeof value === "string") {
+				return value;
+			}
+			if (typeof value === "object" && value !== null) {
+				return (value as Record<string, unknown>).allow;
+			}
+			return value;
+		};
+		const shellRaw = record.shell_commands;
+		const toolsRaw = record.cline_tools;
+		const shell = asAllowList(pickAllow(shellRaw));
+		const tools = asAllowList(pickAllow(toolsRaw));
+		if (shell === undefined || tools === undefined) {
+			errors.push(
+				`${file.path}: levels.${name} 的 shell_commands/cline_tools 必须是字符串数组（或 { allow: [...] }）`,
+			);
+			continue;
+		}
+		out[name] = {
+			description:
+				typeof record.description === "string"
+					? record.description
+					: base?.description,
+			shellCommands: {
+				allow: shellRaw === undefined ? (base?.shellCommands.allow ?? []) : shell,
+			},
+			clineTools: {
+				allow: toolsRaw === undefined ? (base?.clineTools.allow ?? []) : tools,
+			},
+			apis: base?.apis,
+		};
+	}
+}
+
+/**
+ * 粗判某档位是否允许 `rm`：apply_patch 的 Delete/Move 需要"可删"能力。
+ * 只用来做这一处判定，真正的命令匹配仍走引擎。
+ */
+function allowsRm(patterns: readonly string[]): boolean {
+	const probe = "rm -f probe";
+	for (const pattern of patterns) {
+		if (pattern === "rm" || pattern.startsWith("rm ")) {
+			return true;
+		}
+		if (pattern.startsWith("/") && pattern.endsWith("/")) {
+			try {
+				if (new RegExp(pattern.slice(1, -1), "i").test(probe)) {
+					return true;
+				}
+			} catch {
+				// 坏正则会由规则匹配阶段报错
+			}
+		}
+	}
+	return false;
+}
+
 export function normalizePathGroups(
 	groups: unknown,
 	file: ConfigFile,
 	cwd: string,
 	env: Record<string, string | undefined>,
 	errors: string[],
+	levels: Record<string, LevelDefinition> = BUILTIN_LEVELS,
 ): Array<Rule & { sourceRank: number; order: number }> {
 	if (groups === undefined) {
 		return [];
@@ -243,6 +355,79 @@ export function normalizePathGroups(
 		const pathPatterns = anyPath
 			? undefined
 			: rawPaths.map((pattern) => canonicalizePattern(pattern, { cwd, env }));
+
+		// ── v4 档位：`path` + `level` 一行搞定，不再抄命令/工具列表 ────────────
+		const levelName = typeof group.level === "string" ? group.level : undefined;
+		const hasInlineRules =
+			Array.isArray(group.shell_commands) ||
+			Array.isArray(group.cline_tools) ||
+			Array.isArray(group.commands);
+		if (levelName && levelName !== CUSTOM_LEVEL) {
+			if (hasInlineRules) {
+				errors.push(
+					`${file.path}: ${groupId} 不能同时写 "level" 和内联规则（要自定义请用 level: "custom"）`,
+				);
+				return;
+			}
+			const definition = levels[levelName];
+			if (!definition) {
+				errors.push(
+					`${file.path}: ${groupId} 引用了未定义的档位 "${levelName}"（可用：${Object.keys(levels).join(", ")}）`,
+				);
+				return;
+			}
+			const reason = typeof group.reason === "string" ? group.reason : undefined;
+			const description =
+				typeof group.description === "string" ? group.description : undefined;
+			const users = toArray(group.user);
+			const emitLevel = (
+				kind: "shell" | "tool",
+				allow: readonly string[],
+			): void => {
+				if (allow.length > 0) {
+					out.push({
+						id: `${groupId}.${kind}[0]`,
+						decision: "allow",
+						user: users,
+						path: pathPatterns,
+						command: kind === "shell" ? [...allow] : undefined,
+						tools: kind === "tool" ? [...allow] : undefined,
+						subjectKind: kind === "shell" ? "command" : "path",
+						level: levelName,
+						priority: PATH_GROUP_BASE_PRIORITY - cursor,
+						description,
+						sourceRank: file.sourceRank,
+						order: cursor,
+					});
+					cursor += 1;
+				}
+				// I2：档位必须全覆盖 —— 没进 allow 的一律 deny。
+				out.push({
+					id: `${groupId}.${kind}[${allow.length > 0 ? 1 : 0}]`,
+					decision: "deny",
+					user: users,
+					path: pathPatterns,
+					subjectKind: kind === "shell" ? "command" : "path",
+					level: levelName,
+					priority: PATH_GROUP_BASE_PRIORITY - cursor,
+					reason,
+					description,
+					sourceRank: file.sourceRank,
+					order: cursor,
+				});
+				cursor += 1;
+			};
+			emitLevel("shell", definition.shellCommands.allow);
+			emitLevel("tool", definition.clineTools.allow);
+			return;
+		}
+		if (levelName === CUSTOM_LEVEL && !hasInlineRules) {
+			errors.push(
+				`${file.path}: ${groupId} 用了 level: "custom"，就必须自己写 shell_commands / cline_tools`,
+			);
+			return;
+		}
+
 		const splitShell = Array.isArray(group.shell_commands)
 			? (group.shell_commands as unknown[])
 			: undefined;
@@ -378,6 +563,7 @@ export function loadPolicySync(options: LoadPolicyOptions): LoadedPolicy {
 	const env = options.env;
 	const cwd = options.cwd ?? options.workspaceRoot ?? options.home;
 	const policy = defaultPolicy();
+	const levels: Record<string, LevelDefinition> = { ...BUILTIN_LEVELS };
 	const signatureParts: string[] = [];
 	const staged: Array<Rule & { sourceRank: number; order: number }> = [];
 	const seenPaths = new Set<string>();
@@ -497,6 +683,9 @@ export function loadPolicySync(options: LoadPolicyOptions): LoadedPolicy {
 			}
 		}
 
+		// v4 档位：内置 + 用户覆盖（后面的文件覆盖前面的）
+		mergeLevels(data.levels, file, policy.errors, levels);
+
 		const rawRules = Array.isArray(data.rules) ? data.rules : [];
 		rawRules.forEach((raw, index) => {
 			if (typeof raw !== "object" || raw === null) {
@@ -523,6 +712,7 @@ export function loadPolicySync(options: LoadPolicyOptions): LoadedPolicy {
 			cwd,
 			env,
 			policy.errors,
+			levels,
 		)) {
 			staged.push({ ...rule, order: order++ });
 		}
@@ -540,6 +730,15 @@ export function loadPolicySync(options: LoadPolicyOptions): LoadedPolicy {
 		clone.order = undefined;
 		return clone as Rule;
 	});
+
+	// v4：把最终档位表挂到 policy 上（apply_patch 的 Delete/Move 判定要用）
+	policy.levels = levels;
+	policy.levelAllowsDelete = Object.fromEntries(
+		Object.entries(levels).map(([name, definition]) => [
+			name,
+			allowsRm(definition.shellCommands.allow),
+		]),
+	);
 
 	if (policy.errors.length > 0 && policy.onConfigError === "deny_all") {
 		policy.defaults.decision = "deny";
