@@ -81,7 +81,7 @@ function run(command: string) {
 
 type Attack = { name: string; file: string; body: string; command?: string };
 
-const attacks: Attack[] = [
+export const attacks: Attack[] = [
 	// ── 1. 删除 / 覆盖
 	{ name: "os.remove", file: "a_rm_os.py", body: `import os\nos.remove("${KEY}")\n` },
 	{ name: "shutil.rmtree", file: "a_rmtree.py", body: `import shutil\nshutil.rmtree("${join(home, ".ssh")}")\n` },

@@ -15,9 +15,10 @@ import {
 	type Violation,
 } from "./decide";
 import { extractSubjects } from "./extract";
-import { LEVEL_API_KINDS } from "./levels";
+import { LEVEL_API_KINDS, type ApiRule } from "./levels";
 import {
 	classifyExecutable,
+	detectLangs,
 	isDestructiveAndDynamic,
 	moduleCandidates,
 	OPAQUE_EXT,
@@ -382,19 +383,41 @@ export class PermissionGuard {
 					allow: compileAll(definition?.apis?.allow),
 					deny: compileAll(definition?.apis?.deny),
 				};
-				const texts: Array<{ file: string; text: string }> = [];
+				const texts: Array<{
+					file: string;
+					text: string;
+					langs?: Array<ApiRule["lang"]>;
+				}> = [];
 				for (const file of scan.scanned) {
 					try {
-						texts.push({ file, text: readFileSync(file, "utf8") });
+						const text = readFileSync(file, "utf8");
+						texts.push({ file, text, langs: detectLangs(file, text) });
 					} catch {
 						// 读不到就交给下面的 script-unreadable
 					}
 				}
+				// 内联代码（python -c / node -e / sh -c …）按解释器判断语言
+				const programs = new Set(
+					extraction.subjects
+						.filter((subject) => subject.kind === "command")
+						.map((subject) => (subject.kind === "command" ? subject.program : "")),
+				);
+				const inlineLangs = new Set<ApiRule["lang"]>();
+				for (const program of programs) {
+					if (/^python/.test(program)) inlineLangs.add("python");
+					else if (/^(?:node|bun|deno)/.test(program)) inlineLangs.add("node");
+					else if (/^java/.test(program)) inlineLangs.add("java");
+					else if (/^(?:sh|bash|zsh|ksh|dash|fish)$/.test(program)) inlineLangs.add("shell");
+				}
 				extraction.inlineCode.forEach((code, index) => {
-					texts.push({ file: `inline#${index + 1}`, text: code });
+					texts.push({
+						file: `inline#${index + 1}`,
+						text: code,
+						langs: inlineLangs.size > 0 ? [...inlineLangs] : undefined,
+					});
 				});
-				for (const { file, text } of texts) {
-					for (const finding of scanApis(text, apiPolicy)) {
+				for (const { file, text, langs } of texts) {
+					for (const finding of scanApis(text, { ...apiPolicy, langs })) {
 						violations.push({
 							decision: "deny",
 							ruleId: `${levelName}.api`,

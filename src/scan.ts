@@ -19,7 +19,7 @@ import {
 	statSync,
 } from "node:fs";
 import { dirname, extname, resolve } from "node:path";
-import { API_RULES, type ApiKind } from "./levels";
+import { API_RULES, type ApiKind, type ApiRule } from "./levels";
 import { canonicalize } from "./paths";
 
 const MAX_BYTES = 256 * 1024;
@@ -478,11 +478,58 @@ export interface ApiFinding {
 	line: number;
 }
 
+/** 脚本内容属于哪种语言（按扩展名 / shebang / 解释器）；认不出来就返回全部。 */
+export function detectLangs(file: string, text: string): Array<ApiRule["lang"]> {
+	const ext = extname(file).toLowerCase();
+	const byExt: Record<string, ApiRule["lang"]> = {
+		".py": "python",
+		".pyw": "python",
+		".js": "node",
+		".mjs": "node",
+		".cjs": "node",
+		".ts": "node",
+		".mts": "node",
+		".cts": "node",
+		".jsx": "node",
+		".tsx": "node",
+		".java": "java",
+		".kt": "java",
+		".kts": "java",
+		".groovy": "java",
+		".sh": "shell",
+		".bash": "shell",
+		".zsh": "shell",
+		".fish": "shell",
+		".ksh": "shell",
+		".dash": "shell",
+	};
+	const mapped = byExt[ext];
+	if (mapped) {
+		return [mapped];
+	}
+	const shebang = /^#![^\n]*?([\w.-]+)\s*$/m.exec(text);
+	const interpreter = shebang?.[1] ?? "";
+	if (/^python/.test(interpreter)) {
+		return ["python"];
+	}
+	if (/^(?:node|bun|deno)/.test(interpreter)) {
+		return ["node"];
+	}
+	if (/^java/.test(interpreter)) {
+		return ["java"];
+	}
+	if (/^(?:sh|bash|zsh|ksh|dash|fish)/.test(interpreter)) {
+		return ["shell"];
+	}
+	return ["python", "node", "java", "shell"];
+}
+
 /**
  * 按档位的 API 白名单检查脚本内容（Phase 2）。
  *   opaque（exec/eval/base64/命令替换…）→ 一律命中（任何档位都拒）
  *   其它 API：kind 不在 allowKinds 里 → 命中；命中 deny 正则 → 命中
  *   allow 正则可对个别 API 额外放行
+ *   langs：只按这些语言的词表判（避免 JS 里的 `a > b` 命中 shell 重定向规则）
  */
 export function scanApis(
 	text: string,
@@ -490,10 +537,19 @@ export function scanApis(
 		allowKinds: readonly ApiKind[];
 		allow?: readonly RegExp[];
 		deny?: readonly RegExp[];
+		langs?: readonly ApiRule["lang"][];
 	},
 ): ApiFinding[] {
 	const findings: ApiFinding[] = [];
+	const langs = policy.langs;
+	const languageKnown = langs !== undefined && langs.length === 1;
 	for (const rule of API_RULES) {
+		if (langs && !langs.includes(rule.lang) && rule.lang !== "any") {
+			continue;
+		}
+		if (rule.ambiguous && !languageKnown) {
+			continue;
+		}
 		const match = new RegExp(rule.pattern).exec(text);
 		if (!match) {
 			continue;

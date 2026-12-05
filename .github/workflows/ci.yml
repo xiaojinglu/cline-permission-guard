@@ -34,3 +34,6 @@ jobs:
         run: |
           bun scripts/build-doc.ts
           git diff --exit-code -- GUIDE.html
+
+      - name: example levels are in sync with src/levels.ts
+        run: bun scripts/sync-example-levels.ts --check

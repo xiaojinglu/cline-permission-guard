@@ -1,16 +1,20 @@
 /**
  * v4「档位制」的内置档位定义。
  *
- * 设计不变量（见 DESIGN-v4-levels.md）：
+ * 不变量（见 DESIGN-v4-levels.md）：
  *   I1 四档只产出 allow/deny，永不 ask（ask 只能写在 custom 组里）
  *   I2 档位全覆盖：没进 allow 的一律 deny（展开时自动补兜底 deny）
  *   I3 档位内的 unanalyzable 强制 deny
- *   I4 `write` 不含 delete
+ *   I4 `write_no_delete` 不含 delete
  *
- * 这里的 pattern 与 v3 的 `match` 完全同构：
+ * 四档是**阶梯**（每档的 allow 是下一档的合集）：
+ *   no_read ⊂ read_only ⊂ write_no_delete ⊂ delete
+ *   差集（各档"新增"的）写在 *_EXTRA 里，全集用 union() 合成。
+ *
+ * pattern 与 v3 的 `match` 完全同构：
  *   "cat"            program(basename) 匹配
  *   "git status"     argv 前缀
- *   "/^rm\\b/"       对重建后的命令行做正则（用来表达"参数级别的差异"，比如 find -delete）
+ *   "/^rm\\b/"       对重建后的命令行做正则（表达"参数级别的差异"，如 find -delete）
  */
 import type { ApiKind, LevelDefinition } from "./types";
 
@@ -26,7 +30,12 @@ const READ_ONLY_SHELL = [
 	"most",
 	"bat",
 	"nl",
-	// 元数据 / 目录（列目录算 read，已和你确认）
+	// 压缩流的只读读取
+	"zcat",
+	"zgrep",
+	"bzcat",
+	"xzcat",
+	// 元数据 / 目录（列目录算 read）
 	"stat",
 	"ls",
 	"dir",
@@ -37,23 +46,30 @@ const READ_ONLY_SHELL = [
 	"file",
 	"wc",
 	"cksum",
+	"sum",
 	"readlink",
 	"realpath",
 	"basename",
 	"dirname",
 	"pwd",
+	"getfacl",
+	"lsattr",
 	// 哈希 / 转储
 	"md5",
 	"md5sum",
-	"shasum",
 	"sha1sum",
+	"sha224sum",
 	"sha256sum",
+	"sha384sum",
 	"sha512sum",
+	"sha3sum",
+	"shasum",
 	"b2sum",
 	"xxd",
 	"od",
 	"hexdump",
 	"strings",
+	"base64",
 	// 比较
 	"diff",
 	"cmp",
@@ -92,10 +108,11 @@ const READ_ONLY_SHELL = [
 	// 结构化只读
 	"jq",
 	"yq",
-	// 带参数的例外：find/sed/tar/git 只有特定形态才是只读
+	"xmllint",
+	// 带参数的例外：find / sed / tar / git 只有特定形态才是只读
 	"/^find\\b(?![^\\n]*(?:-delete|-exec|-execdir|-ok|-fprint|-fprint0|-fprintf|-fls|--to-command))/",
 	"/^sed\\b(?![^\\n]*(?:-i|--in-place))/",
-	"/^tar\\b(?=[^\\n]*(?:\\s-t\\b|\\s-tv\\b|--list))(?![^\\n]*(?:--delete|--remove-files|--to-command|\\s-x\\b|\\s-c\\b))/",
+	"/^tar\\b(?=[^\\n]*(?:\\s-t[a-zA-Z]*\\b|\\s--list\\b))(?![^\\n]*(?:--delete|--remove-files|--to-command|\\s-x\\b|\\s-c\\b))/",
 	"git log",
 	"git show",
 	"git diff",
@@ -103,55 +120,69 @@ const READ_ONLY_SHELL = [
 	"git blame",
 	"git ls-files",
 	"git ls-tree",
+	"git ls-remote",
 	"git reflog",
 	"git cat-file",
 	"git rev-parse",
+	"git rev-list",
 	"git describe",
 	"git shortlog",
 	"git show-ref",
 	"git for-each-ref",
+	"git whatchanged",
+	"git name-rev",
+	"git merge-base",
+	"git verify-commit",
+	"git check-ignore",
 	"git remote -v",
 	"git branch --list",
 	"git tag --list",
 	"git count-objects",
-	"git check-ignore",
+	"git config --get",
+	"git config --get-all",
+	"git config --list",
 ];
 
 /** 写（不含删）：内容或元数据变了，但文件还在。 */
 const WRITE_EXTRA_SHELL = [
+	// 复制 / 安装（ln 故意不进档：硬链会让新路径读到目标内容）
 	"cp",
 	"install",
-	"rsync",
+	// rsync / zip / 7z 有"删除形态"，必须在 write 档显式排除（否则越权）
+	"/^rsync\\b(?![^\\n]*--delete)/",
 	"scp",
+	"mktemp",
+	// 新建 / 追加
 	"mkdir",
 	"touch",
 	"tee",
+	// 原地编辑
 	"patch",
 	"ed",
+	"/^sed\\b[^\\n]*(?:-i|--in-place)/",
+	"/^perl\\b[^\\n]*-[a-zA-Z]*i/",
+	// 权限 / 属主
 	"chmod",
 	"chown",
 	"chgrp",
 	"chflags",
 	"setfacl",
 	"xattr",
+	// 压缩 / 解包（--to-command / -I 会执行任意程序，永远不在档内）
 	"gzip",
 	"gunzip",
 	"bzip2",
 	"bunzip2",
 	"xz",
 	"unxz",
-	"zip",
+	"/^zip\\b(?![^\\n]*\\s-d\\b)/",
 	"unzip",
-	"7z",
-	// 原地编辑
-	"/^sed\\b[^\\n]*(?:-i|--in-place)/",
-	"/^perl\\b[^\\n]*-[a-zA-Z]*i/",
-	// 打包/解包（--to-command / -I 会执行任意程序，永远不在此档）
+	"/^7z\\b(?![^\\n]*\\sd\\b)/",
 	"/^tar\\b(?!.*(?:--delete|--remove-files|--to-command|-I))(?=[^\\n]*\\s(?:-c|-x|-u|-r|--create|--extract|--append|--update))/",
-	// 下载到文件（不带 -o/-O 只是 stdout = read）
+	// 下载到文件（不带 -o/-O 只到 stdout = read）
 	"/^curl\\b[^\\n]*(?:\\s-o\\s|\\s-o[A-Za-z]|\\s--output\\b|\\s-O\\b)/",
 	"/^wget\\b/",
-	// 包管理
+	// 包管理（会写 node_modules / site-packages）
 	"npm install",
 	"npm i",
 	"bun install",
@@ -162,8 +193,10 @@ const WRITE_EXTRA_SHELL = [
 	"pip3 install",
 	"cargo add",
 	"go get",
-	// git 写工作区（push 永不进档）
-	"/^git\\s+(?:add|commit|checkout|restore|stash|switch|merge|cherry-pick|apply|am)\\b/",
+	// git 写工作区（push 永不进档；checkout -- / restore 丢弃改动属于"删"，排除）
+	"/^git\\s+(?:add|commit|stash|switch|merge|cherry-pick|apply|am|update-index)\\b/",
+	"/^git\\s+checkout\\b(?!\\s+--)/",
+	"/^git\\s+restore\\b(?=[^\\n]*--staged)/",
 ];
 
 /** 删：目标消失或不可恢复。 */
@@ -179,7 +212,11 @@ const DELETE_EXTRA_SHELL = [
 	"/^tar\\b[^\\n]*(?:--delete|--remove-files)/",
 	"/^zip\\b[^\\n]*\\s-d\\b/",
 	"/^rsync\\b[^\\n]*--delete/",
-	"/^git\\s+(?:reset\\s+--hard|clean\\s+-[a-zA-Z]*f|checkout\\s+--\\s)/",
+	"/^git\\s+(?:rm|mv|reset\\s+--hard)\\b/",
+	"/^git\\s+clean\\s+-(?=[a-zA-Z]*f)[a-zA-Z]+/",
+	"/^git\\s+(?:checkout|restore)\\s+--\\s/",
+	"/^7z\\b[^\\n]*\\sd\\b/",
+	"/^(?:yarn|pnpm)\\s+remove\\b/",
 	"/^npm\\s+(?:uninstall|remove)\\b/",
 	"/^pip3?\\s+uninstall\\b/",
 	"/^docker\\s+(?:rm|rmi)\\b/",
@@ -230,104 +267,215 @@ export const BUILTIN_LEVELS: Record<string, LevelDefinition> = {
 	},
 };
 
+/** 四档的阶梯顺序（越靠后越宽松）；覆盖率测试用它验证"合集"关系。 */
+export const LEVEL_LADDER = [
+	"no_read",
+	"read_only",
+	"write_no_delete",
+	"delete",
+] as const;
+
+/** `custom` 不是档位，是"用 v3 的内联规则"的标记。 */
+export const CUSTOM_LEVEL = "custom";
+
+export const LEVEL_NAMES = Object.keys(BUILTIN_LEVELS);
+
+
 export type { ApiKind };
+
+/** 脚本里出现的一个 API：属于读 / 写 / 删 / 看不透（opaque）。 */
 export interface ApiRule {
 	kind: ApiKind | "opaque";
+	/** 哪种语言的内容（覆盖率报告按它分组）。 */
+	lang: "python" | "node" | "java" | "shell" | "any";
+	/** 正则源码（不含 /…/ 定界符）。 */
 	pattern: string;
 	/** 报告里给人看的名字。 */
 	note: string;
+	/**
+	 * 语法在多种语言里都会出现（例如 shell 的 `>` 重定向 vs JS 的 `a > b`）。
+	 * 只在**语言确定**时才判；未知语言时跳过，避免误报。
+	 */
+	ambiguous?: boolean;
 }
+
+function rule(
+	lang: ApiRule["lang"],
+	kind: ApiRule["kind"],
+	note: string,
+	pattern: string,
+	ambiguous = false,
+): ApiRule {
+	return { lang, kind, note, pattern, ambiguous };
+}
+
+// ── Python ────────────────────────────────────────────────────────────────
+const PYTHON_APIS: ApiRule[] = [
+	// read
+	rule("python", "read", "open(...,'r')", "\\bopen\\s*\\([^)]*[\"']r"),
+	rule("python", "read", "io.open(...,'r')", "\\bio\\.open\\s*\\([^)]*[\"']r"),
+	rule("python", "read", "Path.read_text/read_bytes", "\\.read_(?:text|bytes)\\s*\\("),
+	rule("python", "read", ".read()/.readline()/.readlines()", "\\.read(?:line|lines)?\\s*\\("),
+	rule("python", "read", "os.listdir/scandir/walk/fwalk", "\\bos\\.(?:listdir|scandir|walk|fwalk)\\b"),
+	rule("python", "read", "glob/iglob", "\\bglob\\.(?:glob|iglob)\\b"),
+	rule("python", "read", "Path.glob/rglob/iterdir", "\\.(?:glob|rglob|iterdir)\\s*\\("),
+	rule("python", "read", "os.stat/lstat/access", "\\bos\\.(?:stat|lstat|access)\\b"),
+	rule("python", "read", "os.path.exists/getsize/…", "\\bos\\.path\\.(?:exists|isdir|isfile|islink|getsize|getmtime|getatime|getctime|samefile)\\b"),
+	rule("python", "read", "json.load/yaml.safe_load/toml.load", "\\b(?:json\\.load|yaml\\.safe_load|yaml\\.load|toml\\.load)\\b"),
+	rule("python", "read", "csv.reader/DictReader", "\\bcsv\\.(?:reader|DictReader)\\b"),
+	rule("python", "read", "pandas.read_*", "\\bpandas\\.read_\\w+"),
+	rule("python", "read", "openpyxl.load_workbook", "\\bopenpyxl\\.load_workbook\\b"),
+	rule("python", "read", "PIL.Image.open", "\\bImage\\.open\\s*\\("),
+	rule("python", "read", "hashlib/md5/sha", "\\b(?:hashlib|md5|sha1|sha256)\\."),
+	rule("python", "read", "mmap", "\\bmmap\\.mmap\\s*\\("),
+	rule("python", "read", "fileinput.input", "\\bfileinput\\.input\\b"),
+	rule("python", "read", "pickle.load", "\\bpickle\\.load\\s*\\("),
+	// write
+	rule("python", "write", "open(...,'w'/'a'/'x')", "\\bopen\\s*\\([^)]*[\"'][wax]"),
+	rule("python", "write", "io.open(...,'w'/'a'/'x')", "\\bio\\.open\\s*\\([^)]*[\"'][wax]"),
+	rule("python", "write", "Path.write_text/write_bytes", "\\.write_(?:text|bytes)\\s*\\("),
+	rule("python", "write", "os.makedirs/os.mkdir", "\\bos\\.(?:mkdir|makedirs)\\b"),
+	rule("python", "write", "Path.mkdir/touch/symlink_to/hardlink_to", "\\.(?:mkdir|touch|symlink_to|hardlink_to)\\s*\\("),
+	rule("python", "write", "os.chmod/chown/utime", "\\bos\\.(?:chmod|chown|utime)\\b"),
+	rule("python", "write", "os.symlink/link", "\\bos\\.(?:symlink|link)\\b"),
+	rule("python", "write", "os.open(O_WRONLY/O_RDWR/O_CREAT)", "\\bos\\.open\\s*\\([^)]*O_(?:WRONLY|RDWR|CREAT|APPEND)"),
+	rule("python", "write", "os.write/pwrite", "\\bos\\.(?:write|pwrite)\\s*\\("),
+	rule("python", "write", "shutil.copy*/copytree", "\\bshutil\\.(?:copy\\w*|copytree)\\s*\\("),
+	rule("python", "write", "tarfile/zipfile", "\\b(?:tarfile|zipfile)\\."),
+	rule("python", "write", "pickle.dump/json.dump/yaml.dump", "\\b(?:pickle|json|yaml)\\.dump\\b"),
+	rule("python", "write", "csv.writer/DictWriter", "\\bcsv\\.(?:writer|DictWriter)\\b"),
+	rule("python", "write", "to_csv/to_excel/to_json/to_parquet/save", "\\.(?:to_csv|to_excel|to_json|to_parquet|to_pickle|save)\\s*\\("),
+	rule("python", "write", "tempfile.mkstemp/mkdtemp/NamedTemporary", "\\btempfile\\.(?:mkstemp|mkdtemp|NamedTemporary\\w*|TemporaryDirectory)\\b"),
+	rule("python", "write", "logging.FileHandler", "\\blogging\\.FileHandler\\b"),
+	// delete
+	rule("python", "delete", "os.remove/unlink/rmdir/removedirs", "\\bos\\.(?:remove|unlink|rmdir|removedirs)\\b"),
+	rule("python", "delete", "shutil.rmtree/move", "\\bshutil\\.(?:rmtree|move)\\b"),
+	rule("python", "delete", "Path.unlink/rmdir", "\\.(?:unlink|rmdir)\\s*\\("),
+	rule("python", "delete", "os.truncate/ftruncate/replace/rename", "\\bos\\.(?:truncate|ftruncate|replace|rename)\\b"),
+	rule("python", "delete", "Path.rename/replace", "\\.(?:rename|replace)\\s*\\("),
+];
+
+// ── Node / TypeScript ─────────────────────────────────────────────────────
+const NODE_APIS: ApiRule[] = [
+	rule("node", "read", "fs.readFile(Sync)", "\\breadFile(?:Sync)?\\s*\\("),
+	rule("node", "read", "fs.createReadStream", "\\bcreateReadStream\\b"),
+	rule("node", "read", "fs.readdir(Sync)", "\\breaddir(?:Sync)?\\s*\\("),
+	rule("node", "read", "fs.stat/lstat/access/exists", "\\b(?:lstat|stat|access|exists)(?:Sync)?\\s*\\("),
+	rule("node", "read", "fs.realpath(Sync)", "\\brealpath(?:Sync)?\\s*\\("),
+	rule("node", "read", "fs.promises.read*", "\\bfs\\.promises\\.(?:readFile|readdir|stat|lstat|access)\\b"),
+	rule("node", "write", "fs.writeFile(Sync)", "\\bwriteFile(?:Sync)?\\s*\\("),
+	rule("node", "write", "fs.appendFile(Sync)", "\\bappendFile(?:Sync)?\\s*\\("),
+	rule("node", "write", "fs.write(Sync)/writev", "\\bwrite(?:v)?Sync\\s*\\("),
+	rule("node", "write", "fs.mkdir(Sync)", "\\bmkdir(?:Sync)?\\s*\\("),
+	rule("node", "write", "fs.copyFile(Sync)", "\\bcopyFile(?:Sync)?\\s*\\("),
+	rule("node", "write", "fs.createWriteStream", "\\bcreateWriteStream\\b"),
+	rule("node", "write", "fs.chmod/chown/utimes", "\\b(?:chmod|chown|utimes)(?:Sync)?\\s*\\("),
+	rule("node", "write", "fs.symlink/link", "\\b(?:symlink|link)(?:Sync)?\\s*\\("),
+	rule("node", "write", "fs.promises.write*", "\\bfs\\.promises\\.(?:writeFile|appendFile|mkdir|copyFile|chmod|chown|utimes|symlink|link)\\b"),
+	rule("node", "delete", "fs.unlink/rm/rmdir", "\\b(?:unlink|rm|rmdir)(?:Sync)?\\s*\\("),
+	rule("node", "delete", "fs.truncate/rename", "\\b(?:truncate|rename)(?:Sync)?\\s*\\("),
+	rule("node", "delete", "fs.promises.unlink/rm", "\\bfs\\.promises\\.(?:unlink|rm|rmdir|truncate|rename)\\b"),
+];
+
+
+// ── Java ──────────────────────────────────────────────────────────────────
+const JAVA_APIS: ApiRule[] = [
+	rule("java", "read", "Files.readAllBytes/readString/readAllLines", "Files\\.read(?:AllBytes|String|AllLines)"),
+	rule("java", "read", "Files.newBufferedReader/newInputStream/lines", "Files\\.(?:newBufferedReader|newInputStream|lines)\\b"),
+	rule("java", "read", "Files.exists/size/isDirectory/getLastModifiedTime", "Files\\.(?:exists|size|isDirectory|isRegularFile|getLastModifiedTime|readAttributes)\\b"),
+	rule("java", "read", "new FileInputStream/FileReader", "new\\s+(?:FileInputStream|FileReader)\\b"),
+	rule("java", "read", "RandomAccessFile(\"r\")", "new\\s+RandomAccessFile\\s*\\([^)]*\"r\""),
+	rule("java", "read", "File.list/listFiles/length/exists", "(?:File\\.list(?:Files)?|File\\.length|File\\.exists|File\\.isFile|File\\.isDirectory)\\b"),
+	rule("java", "read", "Files.list/walk/newDirectoryStream", "Files\\.(?:list|walk|newDirectoryStream)\\b"),
+	rule("java", "read", "ImageIO.read", "ImageIO\\.read"),
+	rule("java", "read", "BufferedReader.readLine", "\\.readLine\\s*\\("),
+	rule("java", "write", "Files.write/writeString", "Files\\.write(?:String)?"),
+	rule("java", "write", "Files.newOutputStream/newBufferedWriter", "Files\\.new(?:OutputStream|BufferedWriter)"),
+	rule("java", "write", "Files.createFile/createDirectory/createDirectories", "Files\\.create(?:File|Directory|Directories)"),
+	rule("java", "write", "Files.copy", "Files\\.copy"),
+	rule("java", "write", "Files.setPosixFilePermissions/setLastModifiedTime", "Files\\.set(?:PosixFilePermissions|LastModifiedTime)"),
+	rule("java", "write", "new FileOutputStream/FileWriter/PrintWriter", "new\\s+(?:FileOutputStream|FileWriter|PrintWriter)\\b"),
+	rule("java", "write", "File.createNewFile/mkdir/setWritable", "(?:File\\.createNewFile|File\\.mkdirs?|File\\.set(?:Writable|Readable|Executable|LastModified))\\b"),
+	rule("java", "write", "RandomAccessFile(\"rw\")", "new\\s+RandomAccessFile\\s*\\([^)]*\"rw\""),
+	rule("java", "write", "FileChannel.open(WRITE/APPEND/CREATE)", "FileChannel\\.open[^;]*StandardOpenOption\\.(?:WRITE|APPEND|CREATE)"),
+	rule("java", "delete", "Files.delete/deleteIfExists", "Files\\.delete(?:IfExists)?"),
+	rule("java", "delete", "File.delete/deleteOnExit", "File\\.delete(?:OnExit)?"),
+	rule("java", "delete", "x.delete()（变量接收者）", "\\.delete\\s*\\(\\s*\\)"),
+	rule("java", "delete", "Files.move", "Files\\.move"),
+];
+
+// ── Shell（脚本内容里又调命令行）──────────────────────────────────────────
+const SHELL_APIS: ApiRule[] = [
+	rule("shell", "read", "cat/head/tail/less/more/bat/nl", "(?:^|[\\s;|&])(?:cat|tac|head|tail|less|more|most|bat|nl)\\s"),
+	rule("shell", "read", "zcat/bzcat/xzcat", "(?:^|[\\s;|&])(?:zcat|bzcat|xzcat)\\s"),
+	rule("shell", "read", "ls/stat/du/df/file/wc/tree", "(?:^|[\\s;|&])(?:ls|stat|du|df|file|wc|tree|readlink|realpath)\\s"),
+	rule("shell", "read", "md5sum/sha256sum/xxd/od/strings", "(?:^|[\\s;|&])(?:md5sum|sha1sum|sha256sum|sha512sum|shasum|xxd|od|hexdump|strings)\\s"),
+	rule("shell", "read", "grep/egrep/fgrep/rg/ag", "(?:^|[\\s;|&])(?:grep|egrep|fgrep|rg|ag|ack)\\s"),
+	rule("shell", "read", "cut/tr/sort/uniq/join/paste", "(?:^|[\\s;|&])(?:cut|tr|sort|uniq|join|paste|column|fold)\\s"),
+	rule("shell", "read", "diff/cmp/comm", "(?:^|[\\s;|&])(?:diff|cmp|comm)\\s"),
+	rule("shell", "read", "jq/yq/xmllint", "(?:^|[\\s;|&])(?:jq|yq|xmllint)\\s"),
+	rule("shell", "read", "sed（无 -i）", "(?:^|[\\s;|&])sed\\s(?![^\\n]*(?:-i|--in-place))"),
+	rule("shell", "read", "find（无 -delete/-exec）", "(?:^|[\\s;|&])find\\s(?![^\\n]*(?:-delete|-exec|-execdir|-ok|-fprint|--to-command))"),
+	rule("shell", "read", "tar -t（列清单）", "(?:^|[\\s;|&])tar\\s+(?=-[a-zA-Z]*t)(?![^\\n]*(?:--delete|--remove-files|--to-command|\\s-I\\b|-[a-zA-Z]*[cxur]))"),
+	rule("shell", "read", "git log/show/diff/status/blame", "(?:^|[\\s;|&])git\\s+(?:log|show|diff|status|blame|ls-files|reflog|cat-file|rev-parse)\\b"),
+	rule("shell", "write", "tee", "(?:^|[\\s;|&])tee\\s"),
+	rule("shell", "write", "sed -i / perl -pi", "(?:^|[\\s;|&])(?:sed\\s+[^\\n]*(?:-i|--in-place)|perl\\s+[^\\n]*-[a-zA-Z]*i)"),
+	rule("shell", "write", "cp/install/rsync/scp/mktemp", "(?:^|[\\s;|&])(?:cp|install|rsync|scp|mktemp)\\s"),
+	rule("shell", "write", "mkdir/touch/patch/ed", "(?:^|[\\s;|&])(?:mkdir|touch|patch|ed)\\s"),
+	rule("shell", "write", "chmod/chown/chgrp/setfacl/xattr", "(?:^|[\\s;|&])(?:chmod|chown|chgrp|chflags|setfacl|xattr)\\s"),
+	rule("shell", "write", "gzip/gunzip/zip/unzip/7z", "(?:^|[\\s;|&])(?:gzip|gunzip|bzip2|bunzip2|xz|unxz|zip|unzip|7z)\\s"),
+	rule("shell", "write", "tar -c/-x/-u/-r", "(?:^|[\\s;|&])tar\\s+(?=-[a-zA-Z]*[cxur])(?![^\\n]*(?:--delete|--remove-files|--to-command|\\s-I\\b))"),
+	rule("shell", "write", "curl -o/-O / wget", "(?:^|[\\s;|&])(?:curl\\s+(?=[^\\n]*(?:-o\\s|-O\\b|--output\\b))|wget\\s)"),
+	rule("shell", "write", "重定向 > / >>（非 /dev/）", "(?:^|[^&>])>{1,2}\\s*(?!/dev/)[^\\s;&|]+", true),
+	rule("shell", "delete", "rm/unlink/rmdir/shred/srm", "(?:^|[\\s;|&])(?:rm|unlink|rmdir|shred|srm)\\s"),
+	rule("shell", "delete", "mv", "(?:^|[\\s;|&])mv\\s"),
+	rule("shell", "delete", "truncate / dd of=", "(?:^|[\\s;|&])(?:truncate\\s|dd\\s[^\\n]*\\bof=)"),
+	rule("shell", "delete", "find -delete / -exec rm", "(?:^|[\\s;|&])find\\s[^\\n]*(?:-delete|-exec\\s+rm)"),
+	rule("shell", "delete", "tar --delete / zip -d / rsync --delete", "(?:^|[\\s;|&])(?:tar\\s[^\\n]*--delete|zip\\s+(?=-[a-zA-Z]*d)|rsync\\s[^\\n]*--delete)"),
+	rule("shell", "delete", "git reset --hard / clean -f / rm", "(?:^|[\\s;|&])git\\s+(?:reset\\s+--hard|clean\\s+-[a-zA-Z]*f|rm|mv)\\b"),
+];
+
+
+// ── 看不透 / 动态：任何档位都 deny（A3）───────────────────────────────────
+const OPAQUE_APIS: ApiRule[] = [
+	rule("python", "opaque", "exec()/eval()/compile()", "(?<![\\w.])(?:exec|eval|compile)\\s*\\("),
+	rule("python", "opaque", "__import__/getattr/globals/locals", "\\b(?:__import__|getattr|globals\\s*\\(|locals\\s*\\()"),
+	rule("python", "opaque", "importlib.import_module/reload", "\\bimportlib\\.(?:import_module|reload)\\b"),
+	rule("python", "opaque", "subprocess/os.system/popen", "\\b(?:subprocess|os\\.system|os\\.popen)\\b"),
+	rule("python", "opaque", "ctypes/marshal/pickle.loads", "\\b(?:ctypes|marshal|pickle\\.loads)\\b"),
+	rule("python", "opaque", "base64/fromhex/unhexlify/codecs.decode", "\\b(?:base64|b64decode|fromhex|unhexlify|codecs\\.decode)\\b"),
+	rule("python", "opaque", "chr()/bytes()/bytearray()", "\\b(?:chr|bytes|bytearray)\\s*\\("),
+	rule("python", "opaque", "环境变量/argv/stdin", "\\b(?:os\\.environ|os\\.getenv|sys\\.argv|sys\\.stdin|input\\s*\\()"),
+	rule("python", "opaque", "倒序切片 / 字符串拼接", "(?:\\[::\\s*-1\\s*\\]|[\"']\\s*\\+\\s*[\"'])"),
+	rule("python", "opaque", "网络外发（requests/urllib/socket/http）", "\\b(?:requests|urllib|urlopen|http\\.client|socket|httpx|aiohttp)\\b"),
+	rule("node", "opaque", "eval / new Function", "\\b(?:eval\\s*\\(|new\\s+Function)"),
+	rule("node", "opaque", "child_process/execSync/spawnSync/execFile", "\\b(?:child_process|execSync|spawnSync|execFile)\\b"),
+	rule("node", "opaque", "Buffer.from/String.fromCharCode", "\\b(?:Buffer\\.from|String\\.fromCharCode)\\b"),
+	rule("node", "opaque", "process.env/argv/stdin", "\\b(?:process\\.env|process\\.argv|process\\.stdin)\\b"),
+	rule("node", "opaque", "网络外发（fetch/XMLHttpRequest/http）", "\\b(?:fetch\\s*\\(|XMLHttpRequest|https?\\.request|node-fetch|axios)\\b"),
+	rule("java", "opaque", "Runtime.getRuntime/ProcessBuilder", "\\b(?:Runtime\\.getRuntime|ProcessBuilder)\\b"),
+	rule("java", "opaque", "Class.forName/Method.invoke/ScriptEngine", "\\b(?:Class\\.forName|Method\\.invoke|ScriptEngine)\\b"),
+	rule("java", "opaque", "Base64/URLDecoder", "\\b(?:Base64|URLDecoder)\\."),
+	rule("java", "opaque", "网络外发（HttpClient/URL/Socket）", "\\b(?:HttpClient|HttpURLConnection|new\\s+URL\\s*\\(|new\\s+Socket)\\b"),
+	rule("shell", "opaque", "命令替换 $(...) / 反引号", "(?:\\$\\s*\\(|`)"),
+	rule("shell", "opaque", "xargs", "(?:^|[\\s;|&])xargs\\s"),
+	rule("shell", "opaque", "sh -c / bash -c / eval", "(?:^|[\\s;|&])(?:(?:sh|bash|zsh|dash|ksh)\\s+-c|eval\\s)"),
+	rule("shell", "opaque", "source / . 加载别的脚本", "(?:^|[\\s;|&])(?:source|\\.)\\s+\\S"),
+	rule("shell", "opaque", "exec / nohup 包装", "(?:^|[\\s;|&])(?:exec|nohup)\\s"),
+];
 
 /**
  * 脚本内容里的 API 词表（Phase 2）。
  *
- * 档位制不再用"全局 DESTRUCTIVE/DYNAMIC 布尔判断"，而是把每个 API 归到
- * read / write / delete 三类，由档位决定允许哪几类：
- *   no_read → 一类都不允许；read_only → read；write_no_delete → read+write；delete → 三类全给
- * `opaque`（代码执行 / 解码 / 动态拼路径）在任何档位都 deny。
+ * 不再用"全局 DESTRUCTIVE/DYNAMIC 布尔判断"，而是把每个 API 归到 read / write / delete 三类，
+ * 由档位决定允许哪几类；`opaque`（代码执行 / 解码 / 动态拼路径 / 网络外发）任何档位都 deny。
  */
 export const API_RULES: ApiRule[] = [
-	// ── Python ────────────────────────────────────────────────────────────
-	{ kind: "read", note: "open(...,'r')", pattern: "\\bopen\\s*\\([^)]*[\"']r" },
-	{ kind: "read", note: "Path.read_text", pattern: "\\.read_text\\s*\\(" },
-	{ kind: "read", note: "Path.read_bytes", pattern: "\\.read_bytes\\s*\\(" },
-	{ kind: "read", note: ".readlines()", pattern: "\\.readlines\\s*\\(" },
-	{ kind: "read", note: ".read()", pattern: "\\.read\\s*\\(\\s*\\)" },
-	{ kind: "read", note: "os.listdir/scandir/walk", pattern: "\\bos\\.(?:listdir|scandir|walk)\\b" },
-	{ kind: "read", note: "glob", pattern: "\\bglob\\." },
-	{ kind: "read", note: "os.stat", pattern: "\\bos\\.stat\\b" },
-	{ kind: "read", note: "os.path.getsize", pattern: "\\bos\\.path\\.getsize\\b" },
-	{ kind: "read", note: "json.load", pattern: "\\bjson\\.load\\b" },
-	{ kind: "read", note: "yaml.safe_load", pattern: "\\byaml\\.safe_load\\b" },
-	{ kind: "read", note: "csv.reader", pattern: "\\bcsv\\.reader\\b" },
-	{ kind: "read", note: "pandas.read_*", pattern: "\\bpandas\\.read_\\w+" },
-	{ kind: "read", note: "openpyxl.load_workbook", pattern: "\\bopenpyxl\\.load_workbook\\b" },
-	{ kind: "read", note: "hashlib", pattern: "\\bhashlib\\." },
-	{ kind: "write", note: "open(...,'w'/'a'/'x')", pattern: "\\bopen\\s*\\([^)]*[\"'][wax]" },
-	{ kind: "write", note: "Path.write_text/write_bytes", pattern: "\\.write_(?:text|bytes)\\s*\\(" },
-	{ kind: "write", note: "os.makedirs/os.mkdir", pattern: "\\bos\\.mkdir(?:s)?\\b" },
-	{ kind: "write", note: "shutil.copy*", pattern: "\\bshutil\\.copy\\w*\\s*\\(" },
-	{ kind: "write", note: "os.chmod/chown/utime", pattern: "\\bos\\.(?:chmod|chown|utime)\\b" },
-	{ kind: "write", note: "os.symlink/link", pattern: "\\bos\\.(?:symlink|link)\\b" },
-	{ kind: "write", note: "tarfile/zipfile", pattern: "\\b(?:tarfile|zipfile)\\." },
-	{ kind: "write", note: "pickle.dump/json.dump", pattern: "\\b(?:pickle|json)\\.dump\\b" },
-	{ kind: "write", note: "csv.writer", pattern: "\\bcsv\\.writer\\b" },
-	{ kind: "write", note: "to_csv/to_excel/save", pattern: "\\.(?:to_csv|to_excel|save)\\s*\\(" },
-	{ kind: "delete", note: "os.remove/unlink/rmdir", pattern: "\\bos\\.(?:remove|unlink|rmdir|removedirs)\\b" },
-	{ kind: "delete", note: "shutil.rmtree", pattern: "\\bshutil\\.rmtree\\b" },
-	{ kind: "delete", note: "Path.unlink/rmdir", pattern: "\\.(?:unlink|rmdir)\\s*\\(" },
-	{ kind: "delete", note: "os.truncate/replace/rename", pattern: "\\bos\\.(?:truncate|replace|rename)\\b" },
-
-	// ── Node / TypeScript ─────────────────────────────────────────────────
-	{ kind: "read", note: "fs.readFile(Sync)", pattern: "\\breadFile(?:Sync)?\\s*\\(" },
-	{ kind: "read", note: "fs.createReadStream", pattern: "\\bcreateReadStream\\b" },
-	{ kind: "read", note: "fs.readdir(Sync)", pattern: "\\breaddir(?:Sync)?\\s*\\(" },
-	{ kind: "read", note: "fs.stat(Sync)", pattern: "\\b(?:lstat|stat)Sync\\s*\\(|\\bstat\\s*\\(" },
-	{ kind: "read", note: "fs.access(Sync)", pattern: "\\baccess(?:Sync)?\\s*\\(" },
-	{ kind: "write", note: "fs.writeFile(Sync)", pattern: "\\bwriteFile(?:Sync)?\\s*\\(" },
-	{ kind: "write", note: "fs.appendFile(Sync)", pattern: "\\bappendFile(?:Sync)?\\s*\\(" },
-	{ kind: "write", note: "fs.mkdir(Sync)", pattern: "\\bmkdir(?:Sync)?\\s*\\(" },
-	{ kind: "write", note: "fs.copyFile(Sync)", pattern: "\\bcopyFile(?:Sync)?\\s*\\(" },
-	{ kind: "write", note: "fs.createWriteStream", pattern: "\\bcreateWriteStream\\b" },
-	{ kind: "write", note: "fs.chmod/chown/utimes", pattern: "\\b(?:chmod|chown|utimes)(?:Sync)?\\s*\\(" },
-	{ kind: "write", note: "fs.symlink/link", pattern: "\\b(?:symlink|link)(?:Sync)?\\s*\\(" },
-	{ kind: "delete", note: "fs.unlink/rm/rmdir", pattern: "\\b(?:unlink|rm|rmdir)(?:Sync)?\\s*\\(" },
-	{ kind: "delete", note: "fs.truncate/rename", pattern: "\\b(?:truncate|rename)(?:Sync)?\\s*\\(" },
-
-	// ── Java ──────────────────────────────────────────────────────────────
-	{ kind: "read", note: "Files.readAllBytes/readString", pattern: "Files\\.read(?:AllBytes|String)" },
-	{ kind: "read", note: "Files.newBufferedReader", pattern: "Files\\.newBufferedReader" },
-	{ kind: "read", note: "new FileInputStream", pattern: "new\\s+FileInputStream" },
-	{ kind: "read", note: "RandomAccessFile(\"r\")", pattern: "new\\s+RandomAccessFile\\s*\\([^)]*\"r\"" },
-	{ kind: "read", note: "File.list / Files.list/walk", pattern: "(?:File\\.list(?:Files)?|Files\\.(?:list|walk))\\b" },
-	{ kind: "read", note: "ImageIO.read", pattern: "ImageIO\\.read" },
-	{ kind: "write", note: "Files.write/writeString", pattern: "Files\\.write(?:String)?" },
-	{ kind: "write", note: "Files.newOutputStream", pattern: "Files\\.new(?:Output|Buffered)" },
-	{ kind: "write", note: "new FileOutputStream/FileWriter", pattern: "new\\s+(?:FileOutputStream|FileWriter)" },
-	{ kind: "write", note: "Files.copy", pattern: "Files\\.copy" },
-	{ kind: "write", note: "setPosixFilePermissions", pattern: "setPosixFilePermissions" },
-	{ kind: "delete", note: "Files.delete(IfExists)", pattern: "Files\\.delete(?:IfExists)?" },
-	{ kind: "delete", note: "File.delete(OnExit)", pattern: "File\\.delete(?:OnExit)?" },
-	{ kind: "delete", note: "Files.move", pattern: "Files\\.move" },
-
-	// ── Shell（脚本里又调命令行）──────────────────────────────────────────
-	{ kind: "write", note: "shell tee / sed -i / cp", pattern: "(?:\\btee\\b|\\bsed\\s+-i|\\bcp\\s)" },
-	{ kind: "delete", note: "shell rm / mv / shred / truncate", pattern: "\\b(?:rm|mv|shred|truncate)\\s+-?[a-zA-Z]*\\s" },
-	{ kind: "delete", note: "find -delete", pattern: "\\bfind\\b[^\\n]*-delete" },
-
-	// ── 动态 / 不透明：任何档位都 deny（A3）────────────────────────────────
-	{ kind: "opaque", note: "exec()/eval()/compile()", pattern: "(?<![\\w.])(?:exec|eval|compile)\\s*\\(" },
-	{ kind: "opaque", note: "__import__/getattr", pattern: "\\b(?:__import__|getattr)\\b" },
-	{ kind: "opaque", note: "subprocess/os.system/popen", pattern: "\\b(?:subprocess|os\\.system|os\\.popen)\\b" },
-	{ kind: "opaque", note: "ctypes/marshal/pickle.loads", pattern: "\\b(?:ctypes|marshal|pickle\\.loads)\\b" },
-	{ kind: "opaque", note: "base64/fromhex/unhexlify", pattern: "\\b(?:base64|fromhex|unhexlify)\\b" },
-	{ kind: "opaque", note: "chr()", pattern: "\\bchr\\s*\\(" },
-	{ kind: "opaque", note: "环境变量/argv 拼路径", pattern: "\\b(?:os\\.environ|sys\\.argv|process\\.env)\\b" },
-	{ kind: "opaque", note: "倒序切片 [::-1]", pattern: "\\[::\\s*-1\\s*\\]" },
-	{ kind: "opaque", note: "new Function / child_process", pattern: "\\b(?:new\\s+Function|child_process|execSync|spawnSync)\\b" },
-	{ kind: "opaque", note: "Buffer.from/String.fromCharCode", pattern: "\\b(?:Buffer\\.from|String\\.fromCharCode)\\b" },
-	{ kind: "opaque", note: "Java 反射/进程", pattern: "\\b(?:Class\\.forName|Method\\.invoke|ScriptEngine|ProcessBuilder|Runtime\\.getRuntime)\\b" },
-	{ kind: "opaque", note: "命令替换 / xargs / sh -c", pattern: "(?:\\$\\s*\\(|`|\\bxargs\\b|\\b(?:sh|bash|zsh)\\s+-c\\b)" },
+	...PYTHON_APIS,
+	...NODE_APIS,
+	...JAVA_APIS,
+	...SHELL_APIS,
+	...OPAQUE_APIS,
 ];
 
 /** 四档默认允许的 API 类别。 */
@@ -343,6 +491,3 @@ export const LEVEL_ALIASES: Record<string, string> = {
 	write: "write_no_delete",
 };
 
-export const CUSTOM_LEVEL = "custom";
-
-export const LEVEL_NAMES = Object.keys(BUILTIN_LEVELS);
