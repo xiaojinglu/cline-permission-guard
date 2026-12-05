@@ -230,7 +230,12 @@ needle/destructive 判，而是按该档位允许的 API 类别判：
 | `delete` | `read` + `write` + `delete` | 三类都放行 |
 
 `exec`/`eval`/`base64`/`chr`/`os.environ`/`$(...)`/`sh -c` 这类**看不透的构造在任何档位都拒**（A3）。
-实测矩阵在 `test/levels.test.ts` 的「Phase 2：脚本按档判定」一组（7 例）。
+另外两条 shell 侧补充规则：
+
+- **重定向写入**：`> file` / `>> file` 需要目标路径的档位允许 write（否则 read_only 档一句 `cat a > 目标` 就能改内容）；`<` 只是读，不额外要求。
+- **语言识别**：脚本按扩展名 / shebang / 解释器判语言（`detectLangs`），只有该语言的词表参与判定；跨语言歧义规则（如 shell 重定向 vs JS 的 `a > b`）只在语言确定时判。
+
+实测矩阵在 `test/levels.test.ts`（含「重定向写入按档位判定」一组）与覆盖率测试 `test/levels-coverage.test.ts`（见 §5.1）。
 
 完整示例：`examples/permission-policy.json`（v4，逐键注释）；旧写法参考：`examples/permission-policy.v3.json`。
 迁移：`bun scripts/migrate-policy.ts <file> --levels`（猜不准的组会保持 v3 写法并报告，绝不乱动）。
@@ -308,7 +313,7 @@ needle/destructive 判，而是按该档位允许的 API 类别判：
 
 ---
 
-## 5. 测试用例说明（11 个文件 / 共 214 例）
+## 5. 测试用例说明（11 个文件 / 共 218 例）
 
 ```bash
 bun test                                  # 全部
@@ -327,7 +332,7 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 | `engine.test.ts` | 9 | shell 词法/语义 | 引号与转义、`cd` 追踪、重定向、`sh -c` 递归、`$(...)` 递归、整串被引号包住时重解析 |
 | `readonly-path.test.ts` | 6 | "单文件只读"配方 | 读放行 / 编辑拒 / 删除拒 / 重定向拒 / 同目录其它文件仍全禁 / `allow_auto_approve` 生效 |
 | `attack-drill.test.ts` | 52 | **攻防演练**（见 §6.1） | 49 条真实绕过手法（删除/外泄/变造/混淆/间接/内联）全部 deny + 3 条明确记录的边界 |
-| `levels.test.ts` | 24 | **v4 档位** | 四档语义（read_only/write_no_delete/delete/no_read 各一组）、I2 全覆盖、I3 unanalyzable 强制 deny、`apply_patch` 删除需要 delete 档、未知档位/混用/写 ask 的配置报错、档位可覆盖、v3 向后兼容、先命中先赢；**Phase 2**：只读脚本放行 / 写删脚本按档拒、opaque 任何档位都拒、`apis.allow` 额外放行、`write` 别名 |
+| `levels.test.ts` | 28 | **v4 档位** | 四档语义（read_only/write_no_delete/delete/no_read 各一组）、I2 全覆盖、I3 unanalyzable 强制 deny、`apply_patch` 删除需要 delete 档、未知档位/混用/写 ask 的配置报错、档位可覆盖、v3 向后兼容、先命中先赢；**Phase 2**：只读脚本放行 / 写删脚本按档拒、opaque 任何档位都拒、`apis.allow` 额外放行、`write` 别名 |
 | `levels-coverage.test.ts` | 10 | **档位覆盖率**（见 §5.1） | 四档阶梯/合集/增量互斥、example 与内置档位同步、命令语料 111 条 100% 精确归类、API 语料 96 条（Python 36 / Shell 25 / Java 19 / Node 16）100% 命中且 kind 正确、良性语料 17 条 0 误报、未知语言不误报、`detectLangs` |
 
 **这些用例不是摆设**，它们抓出过 10 个真实问题（已修）：
@@ -360,13 +365,14 @@ bun test test/levels-coverage.test.ts   # 会打印覆盖率数字
 | API 语料 | 96 条（Python 36 / Shell 25 / Java 19 / Node 16；read 25 / write 29 / delete 17 / opaque 25） | 词表（130 条规则）**100% 命中且 kind 正确** |
 | 良性语料 | 17 条（含 JS/Java 里的 `a > b`） | **0 误报**；未知语言时也不误报（歧义规则只在语言确定时才判） |
 
-这套测试第一次跑就抓出 5 个真缺口，都已修：
+这套测试第一次跑就抓出 6 个真缺口，都已修：
 
 1. `os.makedirs` 规则写成 `mkdir(?:s)?`（`makedirs` 里是 **make**dirs，不是 mkdirs）
 2. `zip -d` / `rsync --delete` 在 write 档被**越权**放行（要显式排除删除形态）
 3. `tar -tf` / `tar -cf` / `curl -o` 的参数紧跟程序名，原正则要求前面有空格 → 漏判
 4. `git clean -fd` 没被 delete 档覆盖
 5. 跨语言误报：JS 的 `a > b` 命中 shell 重定向规则 → 加了 `detectLangs()`（扩展名 / shebang / 解释器）+ `ambiguous` 规则只在语言确定时判
+6. **重定向写入完全没被档位管**：`cat a > 目标` 在 read_only 档会被 `cat` 的 allow 放行 → 现在 `>`/`>>` 的目标路径必须允许 write（`<level>.redirect`），`>` 与 `>>` 都算 write
 
 ---
 
@@ -714,7 +720,7 @@ cline-permission-guard/
 │   ├── shell.ts  shell-tokenizer.ts  # shell 词法与语义
 │   ├── audit.ts             # JSONL 审计
 │   └── types.ts
-└── test/                    # 11 个文件 / 214 例
+└── test/                    # 11 个文件 / 218 例
 ```
 
 

@@ -168,7 +168,8 @@ export class PermissionGuard {
 
 		// ── Phase 2：先看这次调用直接碰到的路径命中哪些档位（决定脚本内容怎么判）──
 		const levelsInPlay = new Set<string>();
-		const noteLevel = (path: string): void => {
+		/** 某个路径命中的档位（顺带记进 levelsInPlay）。 */
+		const levelOfPath = (path: string): string | undefined => {
 			const subject: Subject = {
 				kind: "path",
 				path,
@@ -189,17 +190,43 @@ export class PermissionGuard {
 				}
 				if (rule.level) {
 					levelsInPlay.add(rule.level);
+					return rule.level;
 				}
-				return;
+				return undefined;
 			}
+			return undefined;
 		};
 		for (const subject of extraction.subjects) {
 			if (subject.kind === "path") {
-				noteLevel(subject.realPath || subject.path);
+				levelOfPath(subject.realPath || subject.path);
 			}
 		}
 		let strictestLevel = strictestOf(policy, levelsInPlay);
 		const levelActive = (): boolean => strictestLevel !== undefined;
+
+		// 重定向写入（`> file` / `>> file`）需要目标路径的档位允许 write ——
+		// 否则 read_only 档只要 `cat a > 目标` 就能改内容。
+		for (const subject of extraction.subjects) {
+			if (subject.kind !== "command") {
+				continue;
+			}
+			for (const path of subject.paths) {
+				if (path.origin !== "redirect-write") {
+					continue;
+				}
+				const level = levelOfPath(path.realPath || path.path);
+				if (!level) {
+					continue;
+				}
+				if (!apiKindsOf(policy, level).includes("write")) {
+					violations.push({
+						decision: "deny",
+						ruleId: `${level}.redirect`,
+						reason: `重定向写入 ${path.path} 需要「可写」档位，当前档位 ${level} 不允许`,
+					});
+				}
+			}
+		}
 
 		// 1) Nothing static can be derived from `python -c`, `xargs`, `find -exec`...
 		if (policy.denyUninspectable) {
@@ -370,7 +397,7 @@ export class PermissionGuard {
 			});
 			// 4a) 脚本内容里出现的路径也会引入档位（例如脚本里写了受管路径）
 			for (const path of scan.contentPaths) {
-				noteLevel(path);
+				levelOfPath(path);
 			}
 			strictestLevel = strictestOf(policy, levelsInPlay);
 

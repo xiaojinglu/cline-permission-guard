@@ -74,6 +74,14 @@ const READ_ONLY_SHELL = [
 	"diff",
 	"cmp",
 	"comm",
+	// 纯输出 / 条件判断（不碰文件；重定向写入另有档位判定）
+	"echo",
+	"printf",
+	"true",
+	"false",
+	"test",
+	"[",
+	"seq",
 	// 搜索 / 过滤
 	"grep",
 	"egrep",

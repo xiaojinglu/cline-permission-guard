@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadPolicySync } from "../src/config";
+import { decide as decideSubjects } from "../src/decide";
 import { PermissionGuard } from "../src/guard";
 import { tempWorkspace, testEnv } from "./helpers";
 
@@ -186,9 +187,36 @@ describe("v4 档位：delete / no_read", () => {
 describe("v4 不变量与校验", () => {
 	const paths = [{ id: "t", path: TARGET, level: "read_only" }];
 
-	test("I3：档位内看不透的输入强制 deny（不是 ask）", () => {
-		const result = decide(paths, "run_commands", `cat $(echo ${TARGET})`);
-		expect(result.decision).toBe("deny");
+	test("I3：档位内看不透的输入强制 deny（而不是 ask）", () => {
+		const guard = load(paths);
+		const policy = guard.currentPolicy;
+		const subject = {
+			kind: "command" as const,
+			raw: `cat ${TARGET}`,
+			program: "cat",
+			argv: ["cat", TARGET],
+			cwd: workspace,
+			paths: [{ path: TARGET, realPath: TARGET, origin: "argv" }],
+			deep: false,
+		};
+		// 没有 opaque 时是 allow（证明 deny 是 I3 带来的，而不是别的层）
+		expect(
+			decideSubjects({
+				toolName: "run_commands",
+				subjects: [subject],
+				identity: { osUser: "tester" },
+				policy,
+			}).decision,
+		).toBe("allow");
+		const withOpaque = decideSubjects({
+			toolName: "run_commands",
+			subjects: [subject],
+			identity: { osUser: "tester" },
+			opaque: ["$(unknown-cmd)"],
+			policy,
+		});
+		expect(withOpaque.decision).toBe("deny");
+		expect(withOpaque.reason).toContain("档位");
 	});
 
 	test("未知档位 → 配置错误（fail-closed）", () => {
@@ -394,6 +422,43 @@ describe("Phase 2：脚本按档判定", () => {
 			`import os\nos.remove("${TARGET}")\n`,
 		);
 		expect(remove.decision).toBe("deny");
+	});
+});
+
+
+/** 重定向写入：`> target` / `>> target` 需要目标路径的档位允许 write。 */
+describe("重定向写入按档位判定", () => {
+	const src = join(workspace, "src.txt");
+
+	test("read_only：`cat a > target` / `>> target` 都拒", () => {
+		const paths = [{ id: "ro", path: TARGET, level: "read_only" }];
+		for (const command of [`cat ${src} > ${TARGET}`, `cat ${src} >> ${TARGET}`]) {
+			const result = decide(paths, "run_commands", command);
+			expect(result.decision).toBe("deny");
+			expect(result.ruleId).toBe("read_only.redirect");
+		}
+	});
+
+	test("write_no_delete：`>` / `>>` 都放行（写文件本来就这么写）", () => {
+		const paths = [{ id: "w", path: TARGET, level: "write_no_delete" }];
+		for (const command of [`cat ${src} > ${TARGET}`, `echo x >> ${TARGET}`]) {
+			expect(decide(paths, "run_commands", command).decision).not.toBe("deny");
+		}
+	});
+
+	test("读重定向 `<` 不受影响", () => {
+		const paths = [{ id: "ro", path: TARGET, level: "read_only" }];
+		const result = decide(paths, "run_commands", `cat < ${TARGET}`);
+		expect(result.decision).not.toBe("deny");
+	});
+
+	test("非档位路径不受这条规则影响（v3 语义保持）", () => {
+		const paths = [
+			{ id: "v3", path: TARGET, shell_commands: [{ match: "*", decision: "allow" }] },
+		];
+		expect(
+			decide(paths, "run_commands", `cat ${src} > ${TARGET}`).decision,
+		).toBe("allow");
 	});
 });
 

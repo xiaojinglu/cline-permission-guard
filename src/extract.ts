@@ -198,7 +198,11 @@ function commandCandidates(
 
 	for (const redirect of command.redirects) {
 		if (!redirect.target.dynamic && redirect.target.value.length > 0) {
-			candidates.push({ raw: redirect.target.value, origin: "redirect" });
+			// `>` / `>>` 是**写**目标，`<` 只是读。
+			// 档位制靠这个 origin 判断"重定向写入需不需要 write 能力"。
+			const op = redirect.op ?? "";
+			const origin = op.startsWith(">") ? "redirect-write" : "redirect";
+			candidates.push({ raw: redirect.target.value, origin });
 		}
 	}
 	return candidates;
