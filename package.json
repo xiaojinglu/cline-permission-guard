@@ -15,7 +15,11 @@
 	},
 	"scripts": {
 		"test": "bun test",
-		"check": "bun build ./src/plugin.ts ./src/hook.ts --target=node --outdir /tmp/cpg-build"
+		"check": "bun build ./src/plugin.ts ./src/hook.ts --target=node --outdir /tmp/cpg-build",
+		"smoke": "bun scripts/smoke.ts",
+		"verify": "bun scripts/verify-policy.ts",
+		"self-test": "bash scripts/self-test.sh",
+		"uninstall": "bash scripts/uninstall.sh"
 	},
 	"peerDependencies": {
 		"@cline/core": "*"

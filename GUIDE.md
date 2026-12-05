@@ -632,6 +632,31 @@ if (hasPath) {
 
 ---
 
+## 11. 开发与自测流程（默认不装守卫）
+
+开发期**不要把守卫装到本机** —— 它会拦你自己的命令，而且"代码不热加载"会逼你反复重启。分三层来：
+
+| 层 | 命令 | 要装到本机吗 |
+|---|---|---|
+| 单元测试（204 例，临时目录里造策略） | `bun test` | 不用 |
+| 插件接口面（`beforeTool` 的返回值） | `bun scripts/smoke.ts` | 不用 |
+| 策略演练（真实策略跑固定场景） | `CLINE_PERMISSION_GUARD_CONFIG=examples/permission-policy.json bun scripts/verify-policy.ts` | 不用（环境变量指定文件，不碰 live） |
+| **真机联调**（验证宿主真的拦/放） | `bash scripts/self-test.sh` → **重启 Desktop** | 要装 |
+| 收工 | `bash scripts/uninstall.sh` | 卸掉 |
+
+别名：`bun run smoke` / `bun run verify` / `bun run self-test` / `bun run uninstall`。
+
+**为什么联调一定要重启**：插件代码只在启动时加载（策略是热加载的）。所以一轮"改代码 → 真机验"是：
+
+```
+改代码 → bun test → bash scripts/self-test.sh → 重启 Desktop → 发几条命令验 → bash scripts/uninstall.sh
+```
+
+`self-test.sh` 会先把已有的 live 策略备份成 `permission-policy.json.bak-<时间戳>` 再覆盖，所以不用担心丢配置。
+换策略**语法**时同样遵守顺序：**装代码 → 重启 → 再换策略**（顺序反了会触发 `on_config_error: deny_all`，把自己锁死，见 §10.1）。
+
+---
+
 ## 附录：仓库结构
 
 ```

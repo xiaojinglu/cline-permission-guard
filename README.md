@@ -607,6 +607,11 @@ tail -f ~/.cline/permission-audit.jsonl
 
 ## 8. 安装与验证
 
+> **开发期别装到本机**：`bun test` / `bun scripts/smoke.ts` /
+> `CLINE_PERMISSION_GUARD_CONFIG=examples/permission-policy.json bun scripts/verify-policy.ts`
+> 都在进程内完成，不需要安装、不需要 Cline。只有验证"宿主真的拦/放"时才
+> `bun run self-test` → 重启 Desktop → 验完 `bun run uninstall`（详见 `GUIDE.md` §11）。
+
 ```bash
 cd ~/cline-permission-guard
 
