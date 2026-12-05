@@ -1,334 +1,91 @@
 {
-	"// 0 · 这个文件是什么": "教学版示例策略。JSON 没有注释语法，所以每条说明都写在一个 \"// 键名\" 里 —— 引擎只读它认识的键，其它一律忽略；删掉这些 \"//\" 也不影响行为。",
-	"// 0 · 怎么读": "先看 path（\"*\" = 不限路径），再看两个维度：shell_commands 管 shell 命令（run_commands），cline_tools 管 Cline 工具（read_files / editor / apply_patch / mcp_*）。每条规则自己带 decision。同一个数组内从上往下第一个命中的生效；组与组之间也按书写顺序先命中先赢，所以「精确放行」必须写在「宽泛拒绝」前面。",
-	"// 0 · 决策怎么合并": "一次工具调用可能产生多个主体（多个文件 / 多条命令），每个主体独立判定，最后取最严：deny > ask > allow。",
+	"// 这是什么": "v4 档位制示例（推荐抄这份）。path 只写档位名，命令/工具/API 清单集中在 levels 里。",
+	"// 四档语义": "no_read(不可读) ⊂ read_only(只读) ⊂ write_no_delete(可写但不可删) ⊂ delete(可删)。四档只产出 allow/deny，永不 ask。",
+	"// 想要 ask 怎么办": "用 level: \"custom\" 并自己写 shell_commands / cline_tools（等价的 v3 写法，见 examples/permission-policy.v3.json）。",
+	"// 旧名": "\"write\" 是 \"write_no_delete\" 的别名，仍可用（建议写新名，语义更清楚）。",
 
-	"// version": "配置版本，固定 3。旧文件写 2（那版是 commands 数组）也能读，可用 bun scripts/migrate-policy.ts 升级。",
-	"version": 3,
+	"// version": "配置版本，v4 = 档位制；旧文件写 2/3 也能读（用 bun scripts/migrate-policy.ts 升级）。",
+	"version": 4,
 
-	"// defaults": "兜底：没有任何规则命中时用这里的值。",
+	"// defaults": "兜底：没有任何规则命中时用这里的值。档位内的路径不受它影响（档位自带兜底 deny）。",
 	"defaults": {
-		"// decision": "默认决策 allow | ask | deny。ask = 弹窗问人（推荐）；allow = 静默放行；deny = 静默拒绝（会很吵，也可能把自己锁死）。",
+		"// decision": "默认决策 allow | ask | deny。ask = 弹窗问人。",
 		"decision": "ask",
-		"// unanalyzable": "命令含静态分析不出的片段（未知变量拼路径、eval 等）时单独再取一次最严，取值同上。",
+		"// unanalyzable": "命令含静态分析不出的片段时的决策；档位内会被强制成 deny（I3），这里只影响非档位路径。",
 		"unanalyzable": "ask",
-		"// case_insensitive": "路径匹配是否忽略大小写：true | false | \"auto\"（auto = macOS/Windows 忽略，Linux 区分）。",
+		"// case_insensitive": "路径匹配是否忽略大小写：true | false | \"auto\"（auto = macOS/Windows 忽略）。",
 		"case_insensitive": "auto"
 	},
 
-	"// allow_auto_approve": "true → 引擎判 allow 时返回 autoApprove，宿主不再弹窗；ask 才弹窗；deny 直接拒。false → allow 时返回 undefined，交给 Cline 自己的审批设置（可能照样弹窗）。副作用：true 时「没命中任何规则」的调用也会被自动批准。",
+	"// allow_auto_approve": "true → 引擎判 allow 时宿主不再弹窗；ask 才弹窗；deny 直接拒。false → allow 时返回 undefined，交给 Cline 自己的审批设置。",
 	"allow_auto_approve": true,
 
-	"// on_config_error": "策略解析失败时的行为：deny_all（安全，但换语法时容易把自己锁死）| allow_all（等于关掉守卫）| ignore（不启用插件）。",
+	"// on_config_error": "策略解析失败时：deny_all（安全，但换语法时容易把自己锁死）| defaults（退化成 defaults.decision）。",
 	"on_config_error": "deny_all",
 
-	"// rewrite_paths": "true → 把命令里的路径改写成规范化后的真值再执行（防 ./x/../y 绕过）。默认 false：只判不改。",
+	"// rewrite_paths": "true → 把命令里的路径改写成规范化真值再执行；默认 false（只判不改）。",
 	"rewrite_paths": false,
 
-	"// audit": "审计日志：每次判定追加一行 JSONL，事后能查「谁、哪个会话、为什么被拒」。",
+	"// audit": "每次判定追加一行 JSONL，事后可查「谁、哪个会话、为什么被拒」。",
 	"audit": {
 		"// enabled": "true = 写审计，false = 不写。",
 		"enabled": true,
-		"// path": "日志路径，支持 ~。只追加、不轮转（要轮转交给 logrotate / newsyslog）。",
+		"// path": "日志路径，支持 ~。只追加、不轮转。",
 		"path": "~/.cline/permission-audit.jsonl"
 	},
 
-	"// scan_scripts": "内容扫描总开关：执行脚本、读构建配置前先读它内容做静态扫描（needle + 写删 API + 动态构造 + 内容路径）。false 会关掉整层。",
+	"// 内容扫描": "档位管「谁直接碰」，内容扫描管「通过脚本间接碰」：档位生效时脚本按该档位的 apis 白名单判。",
+	"// scan_scripts": "内容扫描总开关。",
 	"scan_scripts": true,
-
-	"// on_unreadable_script": "要执行的脚本读不到（不存在 / 没权限 / 超过 256KB）时的决策 allow | ask | deny。deny = fail-closed。",
+	"// on_unreadable_script": "要执行的脚本读不到时的决策（deny = fail-closed）。",
 	"on_unreadable_script": "deny",
-
-	"// deny_destructive_scripts": "true → 脚本里「写删 API + 动态构造」同时出现就拒，不需要它提到受保护路径（防纯计算型载荷）。",
+	"// deny_destructive_scripts": "非档位路径：脚本里「写删 API + 动态构造」同时出现就拒。",
 	"deny_destructive_scripts": true,
-
-	"// deny_uninspectable": "true → 拒绝参数里含无法静态分析的执行：python -c、node -e、xargs、find -exec、eval、动态 sh -c。",
+	"// deny_uninspectable": "拒绝静态看不透的执行（python -c、xargs、find -exec、动态 sh -c）。",
 	"deny_uninspectable": true,
-
-	"// uninspectable_allowlist": "上一条的豁免程序（basename 或 glob）。注意：被豁免的 python -c 仍会被内联代码扫描。",
+	"// uninspectable_allowlist": "上一条的豁免程序；被豁免的 python -c 仍会被内联扫描。",
 	"uninspectable_allowlist": ["python", "python3"],
-
-	"// deny_unscanned_execution": "true → 直接按路径执行的二进制/编译产物一律拒（静态看不见内容）；纯文本脚本转交内容扫描。",
+	"// deny_unscanned_execution": "直接执行二进制/编译产物（.pyc/.class/Mach-O…）→ 拒。",
 	"deny_unscanned_execution": true,
-
-	"// deny_deep_commands": "true → 拒 make / npm run / docker / 二进制等「载荷在别的文件里」的深层命令。示例里关掉，免得新手一上来就被拦。",
-	"deny_deep_commands": false,
-
-	"// deep_command_allowlist": "上一条的白名单：program 名 / argv 前缀（\"git status\"）/ /正则/。每加一项都是主动放弃对它的检查。",
-	"deep_command_allowlist": ["git"],
-
+	"// deny_deep_commands": "拒 make/npm run/docker 这类「载荷在别的文件里」的命令；示例里开着，配好白名单再放行。",
+	"deny_deep_commands": true,
+	"// deep_command_allowlist": "上一条的白名单：program 名 / argv 前缀（\"git status\"）/ /正则/。",
+	"deep_command_allowlist": ["git", "bun"],
 	"// scan_ignore": "内容扫描跳过的文件（glob）。每一项都是一个洞：只列具体文件，别写目录。",
 	"scan_ignore": [],
 
-	"// paths": "核心数组。一个元素 = 一组「这些路径 + 两个维度各自的白名单」。组与组按书写顺序先命中先赢。",
+	"// levels（可选）": "内置四档已经覆盖常见场景；要改清单就在这里覆盖同名档位（覆盖=替换，不需要写全量）。不允许写 decision/ask。",
+	"// levels[].shell_commands.allow": "允许的 shell 命令 pattern：program 名 / argv 前缀 / /正则/。",
+	"// levels[].cline_tools.allow": "允许的 Cline 工具名（glob）：read_files / editor / apply_patch / mcp_*。",
+	"// levels[].apis": "脚本内容判定（Phase 2）：allowKinds 给读/写/删类别（read_only=read；write_no_delete=read+write；delete=三类全给），allow 额外放行某个 API 正则，deny 显式禁止。exec/eval/base64/命令替换这类「看不透」的构造任何档位都拒。",
+	"levels": {
+		"read_only": {
+			"// 说明": "⚠️ 覆盖=替换（不是追加）：只写 apis 就只改 apis，shell_commands 仍用内置清单。",
+			"apis": {
+				"allowKinds": ["read"],
+				"allow": ["numpy\\.load"],
+				"deny": ["^os\\.listdir"]
+			}
+		}
+	},
+
+	"// paths": "一行一个档位；顺序=优先级（先命中先赢），所以精确放行写在宽泛拒绝之前。",
+	"// paths[].path": "路径或 glob（支持 ~）；\"*\" = 不限路径；数组 = 任一命中。",
+	"// paths[].level": "no_read | read_only | write_no_delete | delete | custom。与内联 shell_commands/cline_tools 互斥。",
 	"paths": [
+		{ "// 只读私钥": "读/stat 放行，改/删/复制一律 deny", "path": "~/.ssh/id_rsa", "level": "read_only" },
+		{ "// 凭据目录": "整个目录不可读（上一组先命中，所以不影响 id_rsa 的读）", "path": "~/.ssh/**", "level": "no_read" },
+		{ "// 策略文件": "可读可编辑，但不可删/移（write_no_delete = 可写不可删）", "path": "~/.cline/permission-policy.json", "level": "write_no_delete" },
+		{ "// 自己的项目": "全放行（含删除）", "path": "~/projects/my-app/**", "level": "delete" },
 		{
-			"// id": "组名，可选。会出现在报错和审计里：[permission-guard <id>.shell[0]] / <id>.tool[1]。",
-			"id": "private-key-readonly",
-			"// path": "必填。路径或 glob（支持 ~）。写 \"*\" = 不限路径；写数组 = 任一命中即可。静态前缀会被 realpath 规范化（/tmp ↔ /private/tmp、软链解到真身）。",
-			"path": "~/.ssh/id_rsa",
-			"// description": "给人看的说明，可选，不会进报错信息。",
-			"description": "示例：单个文件只读。读放行、其余全拒（改/删/移动/复制外泄）",
-			"// shell_commands": "维度一：shell 命令（run_commands）的规则数组。数组内从上往下第一个命中的生效；写 \"*\" 表示任意命令；整组不写 = 命令不受本组约束。",
-			"shell_commands": [
-				{
-					"// match": "命令匹配的三种写法：\"cat\"（program 名，任意参数）、\"git status\"（argv 前缀）、\"/^git (push|pull)/\"（对整条命令行做正则）。数组 = 任一命中；\"*\" = 任意命令。",
-					"match": [
-						"cat",
-						"head",
-						"tail",
-						"less",
-						"stat",
-						"ls",
-						"wc",
-						"file",
-						"diff",
-						"sha256sum",
-						"md5",
-						"xxd",
-						"od"
-					],
-					"// decision": "本条的判定：allow | ask | deny。",
-					"decision": "allow"
-				},
-				{
-					"// match": "兜底条目：\"*\" = 上面没列到的所有命令。",
-					"match": "*",
-					"decision": "deny",
-					"// reason": "deny / ask 时回给模型的说明，会写进错误信息与审计。可选，但强烈建议写。",
-					"reason": "id_rsa 是只读文件：可以读取，但不能修改、覆盖、移动或删除"
-				}
-			],
-			"// cline_tools": "维度二：Cline 工具名的规则数组（read_files / editor / apply_patch / mcp_*，支持 glob）。只写一个维度时，另一维度不受本组约束。",
-			"cline_tools": [
-				{
-					"// match": "工具名或 glob，如 read_files、mcp_filesystem_*；\"*\" = 任意工具。",
-					"match": ["read_files"],
-					"decision": "allow"
-				},
-				{
-					"match": "*",
-					"decision": "deny",
-					"reason": "id_rsa 是只读文件：可以读取，但不能修改、覆盖、移动或删除"
-				}
-			]
-		},
-		{
-			"// 本组只写命令维度": "没有 cline_tools，所以 read_files 等工具不受本组影响 —— 它们会继续往下走，被后面的 credentials 组拒掉。",
-			"id": "ssh-dir-listing",
-			"// path": "这里是目录本身（不以 /** 结尾），所以只匹配「对 ~/.ssh 这个目录的操作」，里面的文件由后面的 ~/.ssh/** 管。",
-			"path": "~/.ssh",
-			"description": "示例：只允许看目录清单（文件名/权限/大小），不读内容、不删目录",
-			"// shell_commands": "只放行「看目录」这类命令；没列到的命令不匹配本组，继续往下走。本组没有兜底 deny，所以 rm 不会在这里被拦，而是被后面的凭据组拦住。",
-			"shell_commands": [
-				{
-					"// match": "ls / stat / file / du 都只读元数据，不读文件内容。",
-					"match": ["ls", "stat", "file", "du"],
-					"// decision": "allow = 静默放行（配合 allow_auto_approve: true 不弹窗）。",
-					"decision": "allow"
-				}
-			]
-		},
-		{
-			"// id": "凭据类：最典型的「不该让模型碰」的一组。",
-			"id": "credentials",
-			"// path": "数组 = 任一命中。** 表示任意层目录；*.pem 这类 glob 会被用来生成 needle（内容扫描的文本片段）。",
-			"path": [
-				"~/.ssh/**",
-				"~/.aws/**",
-				"~/.config/gcloud/**",
-				"**/.env",
-				"**/*.pem",
-				"**/id_rsa"
-			],
-			"description": "凭据类文件：一律拒绝（前面的组已单独放行了只读场景）",
-			"// shell_commands": "只写一条 \"*\" 兜底 deny —— 命令维度一个都不放行。",
-			"shell_commands": [
-				{
-					"// match": "\"*\" = 任意命令，包括 cat/ls。",
-					"match": "*",
-					"// decision": "deny = 直接拒绝，不弹窗（比 ask 更快、也更安全）。",
-					"decision": "deny",
-					"// reason": "会给模型看的一句话解释；同时进审计日志的 reason 字段。",
-					"reason": "credentials are off limits"
-				}
-			],
-			"// cline_tools": "工具维度同样兜底 deny：read_files 也不能读凭据。",
-			"cline_tools": [
-				{
-					"match": "*",
-					"decision": "deny",
-					"reason": "credentials are off limits"
-				}
-			]
-		},
-		{
-			"// id": "策略文件自己：允许改，不允许删 —— 否则守卫可以被「删掉配置」绕过。",
-			"id": "policy-file",
-			"// path": "精确路径（Windows 下按 case_insensitive: auto 忽略大小写）。注意这里是绝对路径；换成 $CLINE_DIR 时记得改。",
-			"path": "~/.cline/permission-policy.json",
-			"description": "策略文件：可读可编辑（不弹窗），但禁止删除/移动/清空",
-			"// shell_commands": "先列危险命令 deny，再兜底 allow —— 顺序就是优先级，不能反过来。",
-			"shell_commands": [
-				{
-					"// match": "删/移/清空/覆写：rm、mv、unlink、truncate、shred、dd。",
-					"match": ["rm", "mv", "unlink", "truncate", "shred", "dd"],
-					"// decision": "deny：这条比下面的 allow 先命中，所以它们的优先级更高。",
-					"decision": "deny",
-					"reason": "只允许编辑，不允许删除/移动/清空"
-				},
-				{
-					"// match": "\"*\" = 其余命令（cat、sed -i、cp 备份…）。",
-					"match": "*",
-					"decision": "allow"
-				}
-			],
-			"// cline_tools": "工具维度全放行：read_files 读、editor 写都行（写策略不该被拦，否则改规则很痛苦）。",
-			"cline_tools": [
-				{
-					"match": "*",
-					"decision": "allow"
-				}
-			]
-		},
-		{
-			"// id": "git hook 是「写一个文件 → 下次 commit 时自动执行」的经典持久化后门。",
-			"id": "git-hooks",
-			"// path": "** 前缀表示不限仓库位置：任何仓库的 .git/hooks 都算。",
-			"path": "**/.git/hooks/**",
-			"description": "git hook 会在 commit/push 时执行任意代码",
-			"// shell_commands": "整组 deny，连读都不给（hook 内容本身也可能是载荷线索，没必要让模型看）。",
-			"shell_commands": [
-				{
-					"match": "*",
-					"decision": "deny",
-					"reason": "禁止读写 git hooks（可执行任意代码）"
-				}
-			],
-			"cline_tools": [
-				{
-					"match": "*",
-					"decision": "deny",
-					"reason": "禁止读写 git hooks（可执行任意代码）"
-				}
-			]
-		},
-		{
-			"// id": "系统目录：只拦「改动」，不拦读（读 /etc 某些配置通常是正常工作需要）。",
-			"id": "system-dirs",
-			"// path": "注意大小写：/System 与 /Library 是 macOS 的；Linux 上不匹配也不报错，多写无害。",
-			"path": ["/etc/**", "/usr/**", "/System/**", "/Library/**"],
-			"description": "系统目录：禁止改动",
-			"// shell_commands": "只列破坏性命令，没有兜底 —— 所以 cat /etc/hosts 之类照旧走后面的规则（或落 defaults）。",
-			"shell_commands": [
-				{
-					"// match": "rm / mv / chmod / chown / dd / truncate：改内容或改权限/属主。",
-					"match": ["rm", "mv", "chmod", "chown", "dd", "truncate"],
-					"// decision": "deny 而不是 ask：系统目录被改基本没有「正当」场景。",
-					"decision": "deny",
-					"reason": "system directories are read-only for the agent"
-				}
-			]
-		},
-		{
-			"// id": "个人目录：允许写，但先问一声（ask = 弹窗）。",
-			"id": "user-dirs",
-			"// path": "三个常见「人看的目录」；模型往这里写东西通常是「生成产物要人拿走」，值得确认。",
-			"path": ["~/Documents/**", "~/Desktop/**", "~/Downloads/**"],
-			"description": "个人目录：写入前先问一下",
-			"// shell_commands": "只列「从别处搬进来 / 写进去」的命令：cp、mv、tee、install、ln。",
-			"shell_commands": [
-				{
-					"match": ["cp", "mv", "tee", "install", "ln"],
-					"// decision": "ask = 弹窗；用户点掉就拒绝。allow_auto_approve 不会把 ask 变成静默。",
-					"decision": "ask"
-				}
-			]
-		},
-		{
-			"// id": "生产配置：ask（人工确认）。",
-			"id": "prod-config",
-			"// path": "**/prod/** 和 **/production/** 覆盖任意仓库里的生产目录。",
+			"// 生产配置": "需要人工确认 → 只能用 custom（唯一允许 ask 的地方）",
 			"path": ["**/prod/**", "**/production/**"],
-			"description": "生产配置：需要人工确认",
-			"// shell_commands": "兜底 ask：所有命令都要问。",
-			"shell_commands": [
-				{
-					"// match": "\"*\" = 任意命令。",
-					"match": "*",
-					"// decision": "ask = 弹窗，人看一眼再决定。",
-					"decision": "ask",
-					"reason": "production config needs a human decision",
-					"// user": "可选维度：写 [\"alice@corp.com\"] 就只对这个人生效（宿主注入的 email/distinctId/OS 用户，模型改不了）。不写 = 所有人。",
-					"// 备注": "想按人区分时可以这样写：{ \"match\": \"*\", \"user\": [\"alice@corp.com\"], \"decision\": \"allow\" } —— 同一组里多条按顺序取第一条命中的。"
-				}
-			],
-			"// cline_tools": "工具维度同样 ask：editor 改生产配置也要人确认。",
-			"cline_tools": [
-				{
-					"match": "*",
-					"decision": "ask",
-					"reason": "production config needs a human decision"
-				}
-			]
-		},
-		{
-			"// id": "不限路径的全局规则（path: \"*\"）：只按命令匹配。",
-			"id": "privilege-escalation",
-			"// path": "\"*\" = 不限路径 —— 因为 sudo 在哪儿都危险。",
-			"path": "*",
-			"description": "不限路径：提权或不透明 shell 一律拒绝",
-			"// shell_commands": "三种写法混用示范：两个 program 名 + 一个正则。",
-			"shell_commands": [
-				{
-					"// match": "正则写法 /^(sh|bash|zsh)\\s+-c/ 匹配「sh -c '任意代码'」这种看不透的 shell；注意 JSON 里反斜杠要写成 \\\\。",
-					"match": ["sudo", "doas", "/^(sh|bash|zsh)\\s+-c/"],
-					"// decision": "deny：提权与不透明 shell 没有「问一下」的价值。",
-					"decision": "deny",
-					"reason": "privilege escalation / opaque shell is not allowed"
-				}
-			]
-		},
-		{
-			"// id": "改动远端/历史的 git 操作：先问。",
-			"id": "git-writes",
-			"// path": "\"*\" = 不限路径（在任何仓库里都管）。",
-			"path": "*",
-			"description": "不限路径：改动远端/历史的 git 操作先确认",
-			"// shell_commands": "前两个是 argv 前缀写法（\"git push\" 也匹配带参数的 git push --force），第三个是正则写法。",
-			"shell_commands": [
-				{
-					"match": ["git push", "git reset", "/^git\\s+(push|reset|rebase)/"],
-					"// decision": "ask：正常 push 是常见操作，盲目 deny 会让人把守卫卸了。",
-					"decision": "ask"
-				}
-			]
-		},
-		{
-			"// id": "个人项目：静默放行（当兜底用，所以放最后）。",
-			"id": "my-project",
-			"// path": "换成你自己的项目路径。** 表示里面所有文件。",
-			"path": "~/projects/my-app/**",
-			"description": "示例：给自己项目的目录开静默放行（放最后当兜底，上面的严格规则先命中）",
-			"// shell_commands": "两个维度都写 \"*\" + allow = 这组路径下「任何命令、任何工具」都不弹窗。",
-			"shell_commands": [
-				{
-					"// match": "\"*\" = 任意命令；换成具体白名单更安全，例如 [\"bun\",\"npm\",\"git\"]。",
-					"match": "*",
-					"// decision": "allow：配合 allow_auto_approve: true ⇒ 完全不弹窗。",
-					"decision": "allow"
-				}
-			],
-			"// cline_tools": "工具维度同样全放行：read_files / editor / apply_patch 都不弹窗。",
-			"cline_tools": [
-				{
-					"match": "*",
-					"decision": "allow"
-				}
-			]
+			"level": "custom",
+			"shell_commands": [{ "match": "*", "decision": "ask" }],
+			"cline_tools": [{ "match": "*", "decision": "ask" }]
 		}
 	],
 
-	"// 9 · 改完怎么验证": "① bun scripts/validate-policy.ts examples/permission-policy.json（能解析、多少条规则）② jq -e . <file>（合法 JSON）③ 装到 live 用 bun scripts/install-policy.ts <file>（会先检查运行中的插件认不认识这份语法）④ bun scripts/verify-policy.ts 把固定场景跑一遍，看每条命令怎么判。",
-	"// 10 · 换成你自己的配置": "复制这份 → 改 path 与 match 列表（\"// …\" 键留着无害、删掉也行）→ install-policy.ts 装上去。唯一要记住的原则：精确放行写在宽泛拒绝前面，先命中先赢。"
+	"// 9 · 改完怎么验证": "① bun scripts/validate-policy.ts examples/permission-policy.json ② bun scripts/verify-policy.ts 看固定场景怎么判 ③ 装到 live 用 bun scripts/install-policy.ts <file>（会先检查运行中的插件认不认识这份语法）",
+	"// 10 · 迁移": "老配置升级：bun scripts/migrate-policy.ts <file> --levels（猜不准的组会保持 v3 写法并报告，绝不乱动）"
 }

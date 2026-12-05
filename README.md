@@ -214,7 +214,7 @@ else if (policy.autoApprove === false) await this.requestToolApproval(...); // �
 档位可覆盖（`levels.read_only.shell_commands.allow` / `levels.read_only.apis.allowKinds`），
 但**不许写 `decision`/`ask`**。Phase 2 起，脚本内容按档位的 `apis` 白名单判（`read`/`write`/`delete` 类别），
 `exec`/`eval`/`base64`/命令替换这类看不透的构造任何档位都拒。
-完整示例：`examples/permission-policy.v4.json`；迁移：`bun scripts/migrate-policy.ts <file> --levels`。
+完整示例：`examples/permission-policy.json`（v4）；旧写法参考 `examples/permission-policy.v3.json`；迁移：`bun scripts/migrate-policy.ts <file> --levels`。
 详见 `GUIDE.md` §4.0。
 
 ### path 优先的写法（v3，仍支持）
@@ -653,7 +653,8 @@ cp examples/permission-policy.json ~/.cline/permission-policy.json
 cline-permission-guard/
 ├── package.json                     # cline.plugins 清单，capabilities: ["hooks"]
 ├── README.md                        # 本文（设计文档）
-├── examples/permission-policy.json  # 逐键注释的示例策略（可直接用）
+├── examples/permission-policy.json  # v4 档位版示例（推荐，逐键注释）
+├── examples/permission-policy.v3.json # v3 写法参考（仍支持）
 ├── scripts/smoke.ts                 # 插件层冒烟测试
 ├── scripts/check.ts                 # 自检：环境/插件发现/策略/样例判定
 ├── scripts/verify-policy.ts         # 用当前真实策略跑固定场景
