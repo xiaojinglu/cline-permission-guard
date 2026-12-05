@@ -13,6 +13,7 @@
 | I1 | 四个内置档位**只产出 allow / deny**，永不 ask | `ask` + 用户同意 = 权限扩增，档位保证失效 |
 | I2 | 档位是**全覆盖**的：没列进 allow 的一律 deny（fail-closed） | 否则会掉到 `defaults.decision`，等于留后门 |
 | I3 | `unanalyzable` 在同一档位内也强制 deny | 同上：不能从"看不见"变成"问一下→放行" |
+| I4 | **`write` 不含 `delete`**：四档是严格阶梯，`rm`/`mv`/`truncate`/`shred` 只在 `delete` 档 | 用户确认："可写"= `write_no_delete` |
 
 `ask` 只允许出现在 **custom 档** 和**全局 defaults**（未命中的调用），且必须显式写。
 
@@ -65,8 +66,8 @@
 |---|---|---|---|
 | `no_read` | `[]`（全 deny） | `[]` | `[]` |
 | `read_only` | `cat head tail less more stat ls wc file diff sha256sum md5 xxd od grep rg jq` | `read_files` | 只读 API：`open(r/rb)`、`Path.read_text/read_bytes`、`os.listdir`、`glob`、`stat` |
-| `write` | read_only ∪ `cp tee mkdir touch install ln patch sed -i` | `read_files editor apply_patch` | read_only ∪ 写 API：`open(w/a/x)`、`Path.write_text`、`shutil.copy*`、`os.makedirs` |
-| `delete` | write ∪ `rm unlink rmdir mv shred truncate dd` | 同 write | write ∪ 删 API：`os.remove/unlink/rmdir`、`shutil.rmtree`、`Path.unlink`、`fs.rm*` |
+| `write` | read_only ∪ `cp tee mkdir touch install patch sed -i` ∪ `tar -c/-x`、`zip`、`unzip`（**不含** `rm/mv/truncate/shred`） | `read_files editor apply_patch(Update/Add)` | read_only ∪ 写 API：`open(w/a/x)`、`Path.write_text`、`shutil.copy*`、`os.makedirs` |
+| `delete` | write ∪ `rm unlink rmdir mv shred truncate dd` ∪ `tar --delete`、`zip -d` | 同 write ∪ `apply_patch(Delete/Move)` | write ∪ 删 API：`os.remove/unlink/rmdir`、`shutil.rmtree`、`Path.unlink`、`fs.rm*` |
 
 ⚠️ 具体清单需要你确认（尤其 `write` 是否包含 `mv`、`delete` 是否包含 `chmod/chown`）。
 
@@ -145,16 +146,13 @@ guard 侧：
 
 ---
 
-## 7. 待确认（每条都给了我的推荐）
+## 7. 已确认 / 待确认
 
-| # | 问题 | 推荐 |
-|---|---|---|
-| Q1 | 四档是**累进**的吗（read_only ⊂ write ⊂ delete）？ | **是**。否则"可写但不能读"没有意义 |
-| Q2 | `no_read` 是否连 `ls`/`stat` 都禁（目录列举算读？） | **是**，但 `~/.ssh` 这种"允许看清单"的场景要用 `read_only` + 只放 `ls/stat`，或单独一档 |
-| Q3 | `apis` 用白名单还是黑名单？ | **白名单**（I2 一致），但允许 `"apis": { "allow": "*" }` 显式放行 |
-| Q4 | `levels` 允许用户改吗？ | **允许**（配置化），但校验器禁 ask、必须全 deny 兜底 |
-| Q5 | 老 v3 配置要不要继续支持？ | **要**（至少一个大版本），`paths[]` 里 `level` 与 `shell_commands` 二选一 |
-| Q6 | 一个 path 能否按维度定不同档？ | **不**。要就退 custom，避免"半档"语义撕裂 |
+**已确认（2026-12-05）**：`write` = 可写**不可删**（用户原话："可写就是 write_no_delete"）；
+不设 `list_only`（列目录算 read）；`mv` = delete；`chmod 000` = write；`tar`/`zip` **进档**；
+解释器按脚本内容判，`apis` 做成**每档可配置的 API / 正则列表**。
+
+**待确认**：见 `LEVELS-checklists.md` §5.1 的 A1–A5 / B1–B8 / C1–C8（每条都给了推荐）。
 
 ---
 

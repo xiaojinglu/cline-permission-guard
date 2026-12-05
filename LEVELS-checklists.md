@@ -13,7 +13,7 @@
 |---|---|---|
 | `no_read` 不可读 | 连"目标存在/大小/名字"都不给 | 没有任何允许项（全 deny） |
 | `read_only` 只读 | 能读到内容/元数据，**目标字节不变** | 进程结束后目标文件内容、mtime、存在性都不变 |
-| `write` 可写 | 能改内容、新建、改元数据 | 内容或权限/属主/时间变了，但**文件还在** |
+| `write` 可写（**不含删**） | 能改内容、新建、改元数据 | 内容/权限/属主/时间变了，且**文件还在**；`rm`/`mv`/`truncate`/`shred` 不在此档 |
 | `delete` 可删 | 能让目标消失或不可恢复 | 文件不存在了 / 内容不可恢复（截断、覆写、shred） |
 
 推论（这几条决定很多边界）：
@@ -44,23 +44,24 @@
 | 递归查找 | `find`（仅无 `-delete` / `-exec` / `-fprint` 时） | 建议用 `match` 正则排除危险选项 |
 | git 只读 | `git log/show/diff/status/blame/ls-files/reflog/cat-file` | `git` 参数差异大，建议单独一组 |
 
-### 1.2 `write` 候选（内容/元数据变，文件还在）
+### 1.2 `write` 候选（内容/元数据变，文件还在；**不含删除**）
 
 | 组 | 命令 | 备注 |
 |---|---|---|
-| 复制/安装 | `cp install ln rsync scp` | `rsync --delete` 会删远端文件 → 见争议点 Q5 |
+| 复制/安装 | `cp install ln rsync scp` | `rsync --delete` → delete；`ln` 建议不进档（见 B3） |
 | 新建/追加 | `mkdir mkdir -p touch tee` | |
 | 原地编辑 | `sed -i` / `sed --in-place` / `perl -pi` / `patch` / `ed` | 需用正则区分有无 `-i` |
-| 权限/属主 | `chmod chown chgrp chflags setfacl xattr` | 争议点 Q3 |
-| 压缩/解包 | `gzip gunzip bzip2 xz zip unzip tar`（`-x` 解包=写；`-c` 打包只读） | `tar` 参数差别大，建议永不或按正则 |
-| 下载 | `curl -o` / `curl -O` / `wget` / `wget -O` | 不带 `-o` 只到 stdout = read |
-| 包管理 | `npm install` / `bun install` / `pip install` / `cargo add` / `go get` | 写 `node_modules`/`site-packages`；也可视为 `delete`（清理旧版） |
+| 权限/属主 | `chmod chown chgrp chflags setfacl xattr` | 已定：`chmod 000` 也算 write |
+| 压缩/解包 | `tar`（`-c`/`-x`/`-u`/`-r`）、`zip`、`unzip`、`gzip`、`gunzip`、`bzip2`、`xz`、`7z` | 已定：进档。`tar -t`（只列）算 read；`tar --delete`/`--remove-files`、`zip -d` 算 delete；`tar --to-command`/`-I <prog>` 永远 deny |
+| 下载 | `curl -o` / `curl -O` / `wget` / `wget -O` | 不带 `-o/-O` 只到 stdout = read |
+| 包管理 | `npm install` / `bun install` / `pip install` / `cargo add` / `go get` | 写 `node_modules`/`site-packages`；`uninstall` → delete |
 
 ### 1.3 `delete` 候选（目标消失或不可恢复）
 
 `rm`、`unlink`、`rmdir`、`shred`、`srm`、`mv`、`truncate`、`dd of=`、`find -delete`、
 `find -exec rm`、`git clean -fdx`、`git reset --hard`、`git checkout -- .`（丢弃工作区改动）、
-`npm uninstall`、`pip uninstall`、`docker rm`、`docker rmi`、`> file` 重定向、`install -d`?(否)
+`npm uninstall`、`pip uninstall`、`docker rm`、`docker rmi`、`> file` 重定向、
+`tar --delete` / `tar --remove-files`、`zip -d`
 
 ### 1.4 「任何档都不给」的黑名单（不参与档位，直接拒）
 
@@ -142,7 +143,7 @@
 ```
 no_read   = { }                                  // 连 read 都没有
 read_only = read
-write     = read ∪ write                          // 可写隐含可读
+write     = read ∪ write（**不含 delete**）        // 可写隐含可读，但不隐含可删
 delete    = read ∪ write ∪ delete                 // 可删隐含可写、可读
 
 每档都自动叠加 "§1.4 黑名单"（永久 deny，不进并集）
@@ -164,20 +165,49 @@ rules:
 
 ## 5. 争议点（**请重点批注这张表**）
 
-| # | 问题 | 我的推荐 | 备选 | 为什么 |
-|---|---|---|---|---|
-| Q1 | `mv` 算 `write` 还是 `delete` | **delete** | write | 原位置消失了；但"移到同目录改名"也算删，可能偏严 |
-| Q2 | `chmod`/`chown` 算哪档 | **write** | delete | 文件还在；但 `chmod 000` 等于不可读，从严可归 delete |
-| Q3 | `ls`/`stat`/`du` 算不算 `read` | **算** | `no_read` 也禁 | 你现在 `ssh-dir-listing` 特意放行了 `ls`，说明"看清单"是有用场景 |
-| Q4 | `tee` 算哪档 | **write** | read | 它写文件 |
-| Q5 | `rsync --delete` | **delete**（用正则区分） | 一律 write | 不带 `--delete` 的 rsync 只是 write |
-| Q6 | `tar`/`zip`/`unzip` 要不要进档 | **不进档**（走 custom） | 只放进 delete | 参数组合太多（`-x` 写、`-c` 只读、`--to-command` 执行任意命令） |
-| Q7 | `curl -o` / `wget -O` | **write** | read | 不带 `-o` 才只是 stdout |
-| Q8 | 解释器（python/node/java/sh）在四档怎么表现 | **档位 + 脚本 API 判定**（§3） | 四档一律 deny，只能 custom | 一律 deny 会让"只读"档失去"跑只读脚本"的能力，但最安全 |
-| Q9 | 包管理 `install` | **write** | delete | 会清理旧版本，但主效果是"装上" |
-| Q10 | `git add/commit/checkout` | **write** | 不进档 | 改工作区；`git push` 建议**永远不进档** |
-| Q11 | 清单外的新命令 | **deny**（fail-closed） | 落到 custom | 否则新命令默认放行 |
-| Q12 | `mcp_*` 默认 | **deny**，逐条白名单 | 默认 read | 入参语义靠猜 |
+| # | 问题 | 结论 |
+|---|---|---|
+| Q1 | `mv` 算哪档 | **delete**（已定：原位置消失） |
+| Q2 | `chmod`/`chown` 算哪档 | **write**（已定；`chmod 000` 也算 write） |
+| Q3 | `ls`/`stat`/`du` 算不算 `read` | **算 read**（已定；不单设 `list_only`） |
+| Q4 | `tee` 算哪档 | **write** |
+| Q5 | `rsync --delete` | **delete**（不带 `--delete` 的算 write） |
+| Q6 | `tar`/`zip` 要不要进档 | **进档**（已定）：见 §1.2/§1.3 的细分 |
+| Q7 | `curl -o` / `wget -O` | **write**（不带 `-o` 只是 stdout = read） |
+| Q8 | 解释器怎么定档 | **档位 + 脚本 API 判定**；`apis` 做成**每档可配置的 API/正则列表**（已定） |
+| Q9 | 包管理 `install` | **write**；`uninstall` → delete |
+| Q10 | `git add/commit/checkout` | **write**；`git push` 建议**永不进档** |
+| Q11 | 清单外的新命令 | **deny**（fail-closed） |
+| Q12 | `mcp_*` 默认 | **deny**，逐条白名单 |
+
+### 5.1 仍然待你确认的（回答方式：写编号 + 结论即可）
+
+**档位结构**
+- **A1** `apis` 的判定方向：**白名单**（未列出即拒，安全但易误拒）还是**黑名单**（只拒列出的，好用但漏一个就开门）？我推荐白名单。
+- **A2** `apis` 按语言分节（`apis.python` / `apis.node` / `apis.java` / `apis.shell`）还是一个通用列表？我推荐分节（`open(` 在 Python 和 Java 里含义不同）。
+- **A3** `apis` 里"动态/不透明"（`exec`/`eval`/`base64`/`chr`/`os.environ`/`$(...)`/`sh -c`）在四档里**一律 deny**，只在 `custom` 可放行 —— 同意？
+- **A4** 解释器程序本身（`python`/`node`/`java`/`sh`）在 `read_only` 及以上是否允许执行（靠 API 判定兜底）？我推荐允许；但 `echo '<code>' | python`、`python < 文件`、`python -m <外部模块>` 一律 deny。
+- **A5** `apis` 只用于"脚本内容"，还是也用于"命令行内联代码"（`python -c`）？我推荐两者都套（现在已实现）。
+
+**清单边界**
+- **B1** `find` 无 `-delete`/`-exec` = read；但 `-fprint`/`-fls`（写文件）= write —— 同意？
+- **B2** `awk`：能写文件（`print > f`），算 **write** 还是**不进档**？我推荐不进档。
+- **B3** `ln`（硬链/软链）：新路径能读到目标内容，等于绕过路径规则 → **不进档**（只能 custom）？我推荐不进档。
+- **B4** 重定向 `> file` = **delete**（先截断）、`>> file` = write —— 同意？
+- **B5** `git` 只读子命令（`log/show/diff/status/blame/ls-files`）进 `read_only`；`push`/`reset --hard`/`clean -fdx` = delete；`push` 是否真的永不进档？
+- **B6** `dd`：建议**永不进档**（能写裸设备）—— 同意？
+- **B7** `mkdir` = write、`rmdir` = delete —— 同意？
+- **B8** `install -d` / `install -m`（复制并设权限）= write —— 同意？
+
+**结构 / 工程**
+- **C1** `levels` 里的四档默认清单：允许用户**覆盖**（改列表）还是只能**增量追加**？我推荐允许覆盖 + 校验器禁 ask。
+- **C2** `deny_always`（`sudo`/`sh -c`/`eval`/`xargs`/`find -exec`/`docker run`/`dd`/`mkfs`…）是否作为**独立配置段**、优先于所有档位？我推荐是。
+- **C3** 老 v3 配置是否继续支持一个版本？我推荐是。
+- **C4** 一个 path 只能引用**一个**档位（不能 `["read_only","write"]`）—— 同意？
+- **C5** `ask` 只允许出现在 `custom` 档和全局 `defaults` —— 同意？
+- **C6** 未命中任何 path 组的调用 → 用 `defaults.decision`（当前 `ask`）。档位制下要不要改成 `deny`？我推荐**保持 ask**（不受管的路径不该被档位语义牵连）。
+- **C7** 档位内 `unanalyzable` 强制 `deny`（不允许 ask 穿透）—— 同意？
+- **C8** 同一路径命中多个组时仍是"先命中先赢"（书写顺序即优先级）—— 保持现状？
 
 ---
 
