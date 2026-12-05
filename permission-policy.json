@@ -49,7 +49,8 @@
 	"scan_ignore": [
 		"/Users/xiaojing/cline-permission-guard/scripts/verify-policy.ts",
 		"/Users/xiaojing/cline-permission-guard/scripts/build-doc.ts",
-		"/Users/xiaojing/cline-permission-guard/scripts/check.ts"
+		"/Users/xiaojing/cline-permission-guard/scripts/check.ts",
+		"/Users/xiaojing/cline-permission-guard/src/levels.ts"
 	],
 	"paths": [
 		{

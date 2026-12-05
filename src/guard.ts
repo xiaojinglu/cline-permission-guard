@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { auditLog } from "./audit";
 import {
 	type CandidateConfigFile,
@@ -10,18 +11,27 @@ import {
 	evaluateContentPaths,
 	isCaseInsensitive,
 	matchesCommand,
+	ruleMatches,
 	type Violation,
 } from "./decide";
 import { extractSubjects } from "./extract";
+import { LEVEL_API_KINDS } from "./levels";
 import {
 	classifyExecutable,
 	isDestructiveAndDynamic,
 	moduleCandidates,
 	OPAQUE_EXT,
+	scanApis,
 	scanInlineCode,
 	scanScriptFiles,
 } from "./scan";
-import type { DecisionResult, Identity, Policy } from "./types";
+import type {
+	ApiKind,
+	DecisionResult,
+	Identity,
+	Policy,
+	Subject,
+} from "./types";
 
 export interface GuardOptions {
 	workspaceRoot: string;
@@ -42,6 +52,37 @@ export interface Evaluation {
 	result: DecisionResult;
 	policy: Policy;
 	enabled: boolean;
+}
+
+/** 某档位允许的 API 类别（未配置则用内置默认）。 */
+function apiKindsOf(policy: Policy, level: string): readonly ApiKind[] {
+	return policy.levels?.[level]?.apis?.allowKinds ?? LEVEL_API_KINDS[level] ?? [];
+}
+
+/** 本次调用涉及的最严档位（允许的类别最少者）。 */
+function strictestOf(policy: Policy, levels: Set<string>): string | undefined {
+	let best: string | undefined;
+	let bestKinds = Number.POSITIVE_INFINITY;
+	for (const name of levels) {
+		const kinds = apiKindsOf(policy, name);
+		if (kinds.length < bestKinds) {
+			bestKinds = kinds.length;
+			best = name;
+		}
+	}
+	return best;
+}
+
+function compileAll(patterns?: readonly string[]): RegExp[] {
+	const out: RegExp[] = [];
+	for (const pattern of patterns ?? []) {
+		try {
+			out.push(new RegExp(pattern));
+		} catch {
+			// 坏正则在配置校验阶段已报错
+		}
+	}
+	return out;
 }
 
 /** `apply_patch` 的补丁正文（两种入参形态）。 */
@@ -124,6 +165,41 @@ export class PermissionGuard {
 				matchGlob(pattern, file, { caseInsensitive }),
 			);
 
+		// ── Phase 2：先看这次调用直接碰到的路径命中哪些档位（决定脚本内容怎么判）──
+		const levelsInPlay = new Set<string>();
+		const noteLevel = (path: string): void => {
+			const subject: Subject = {
+				kind: "path",
+				path,
+				realPath: path,
+				origin: "level",
+			};
+			for (const rule of policy.rules) {
+				if (
+					!ruleMatches(
+						rule,
+						subject,
+						options.toolName,
+						this.options.identity ?? {},
+						caseInsensitive,
+					)
+				) {
+					continue;
+				}
+				if (rule.level) {
+					levelsInPlay.add(rule.level);
+				}
+				return;
+			}
+		};
+		for (const subject of extraction.subjects) {
+			if (subject.kind === "path") {
+				noteLevel(subject.realPath || subject.path);
+			}
+		}
+		let strictestLevel = strictestOf(policy, levelsInPlay);
+		const levelActive = (): boolean => strictestLevel !== undefined;
+
 		// 1) Nothing static can be derived from `python -c`, `xargs`, `find -exec`...
 		if (policy.denyUninspectable) {
 			const exempt = (reason: string): boolean => {
@@ -153,7 +229,8 @@ export class PermissionGuard {
 
 		// 1b) Inline code (`python -c "…"`) is exempt from the gate above only for
 		//     allowlisted programs, so its text is scanned like a script file.
-		if (policy.scanScripts && extraction.inlineCode.length > 0) {
+		//     档位生效时改由 API 白名单判（见 4b），旧的 needle/destructive 判断不再单独否决。
+		if (policy.scanScripts && extraction.inlineCode.length > 0 && !levelActive()) {
 			const needles = deriveNeedles(policy);
 			for (const code of extraction.inlineCode) {
 				for (const finding of scanInlineCode(code, { needles })) {
@@ -290,14 +367,61 @@ export class PermissionGuard {
 				env: this.env,
 				shouldSkip: isIgnored,
 			});
-			for (const finding of scan.findings) {
-				violations.push({
-					decision: "deny",
-					ruleId: "script-scan",
-					reason: `脚本 ${finding.file}:${finding.line} 引用了受保护路径 "${finding.needle}"，且包含${
-						finding.kind === "destructive" ? "写/删操作" : "动态路径构造"
-					}`,
+			// 4a) 脚本内容里出现的路径也会引入档位（例如脚本里写了受管路径）
+			for (const path of scan.contentPaths) {
+				noteLevel(path);
+			}
+			strictestLevel = strictestOf(policy, levelsInPlay);
+
+			// 4b) 档位生效：用该档位的 API 白名单判脚本内容（Phase 2）
+			if (strictestLevel) {
+				const levelName = strictestLevel;
+				const definition = policy.levels?.[levelName];
+				const apiPolicy = {
+					allowKinds: apiKindsOf(policy, levelName),
+					allow: compileAll(definition?.apis?.allow),
+					deny: compileAll(definition?.apis?.deny),
+				};
+				const texts: Array<{ file: string; text: string }> = [];
+				for (const file of scan.scanned) {
+					try {
+						texts.push({ file, text: readFileSync(file, "utf8") });
+					} catch {
+						// 读不到就交给下面的 script-unreadable
+					}
+				}
+				extraction.inlineCode.forEach((code, index) => {
+					texts.push({ file: `inline#${index + 1}`, text: code });
 				});
+				for (const { file, text } of texts) {
+					for (const finding of scanApis(text, apiPolicy)) {
+						violations.push({
+							decision: "deny",
+							ruleId: `${levelName}.api`,
+							reason: `档位 ${levelName} 不允许脚本里的 ${finding.note}（${file}:${finding.line}）`,
+						});
+					}
+				}
+			} else {
+				// 没有档位介入 → 保持 v3 的 needle / destructive 判断
+				for (const finding of scan.findings) {
+					violations.push({
+						decision: "deny",
+						ruleId: "script-scan",
+						reason: `脚本 ${finding.file}:${finding.line} 引用了受保护路径 "${finding.needle}"，且包含${
+							finding.kind === "destructive" ? "写/删操作" : "动态路径构造"
+						}`,
+					});
+				}
+				if (policy.denyDestructiveScripts) {
+					for (const item of scan.risky) {
+						violations.push({
+							decision: "deny",
+							ruleId: "script-risky",
+							reason: `脚本 ${item.file}:${item.line} 含写/删操作且路径为动态构造（deny_destructive_scripts）`,
+						});
+					}
+				}
 			}
 			for (const file of scan.unreadable) {
 				violations.push({
@@ -306,22 +430,18 @@ export class PermissionGuard {
 					reason: `要执行的脚本无法读取: ${file}`,
 				});
 			}
-			if (policy.denyDestructiveScripts) {
-				for (const item of scan.risky) {
-					violations.push({
-						decision: "deny",
-						ruleId: "script-risky",
-						reason: `脚本 ${item.file}:${item.line} 含写/删操作且路径为动态构造（deny_destructive_scripts）`,
-					});
-				}
-			}
 			// Paths that appear inside the content are judged by the real path
-			// rules (not just the needle prefilter).
+			// rules (not just the needle prefilter). 档位路径除外 —— 它们由上面的
+			// API 白名单判定，否则工具维度的兜底 deny 会压过档位。
 			for (const violation of evaluateContentPaths(scan.contentPaths, {
 				policy,
 				identity: this.options.identity ?? {},
 				toolName: options.toolName,
 			})) {
+				const rule = policy.rules.find((entry) => entry.id === violation.ruleId);
+				if (rule?.level) {
+					continue;
+				}
 				violations.push(violation);
 			}
 		}

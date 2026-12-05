@@ -1,8 +1,8 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { BUILTIN_LEVELS, CUSTOM_LEVEL } from "./levels";
+import { BUILTIN_LEVELS, CUSTOM_LEVEL, LEVEL_ALIASES, LEVEL_API_KINDS } from "./levels";
 import { canonicalizePattern } from "./paths";
-import type { Decision, LevelDefinition, Policy, Rule } from "./types";
+import type { ApiKind, Decision, LevelDefinition, Policy, Rule } from "./types";
 
 const GLOBAL_CONFIG_FILENAME = "permission-policy.json";
 export const CONFIG_ENV_VAR = "CLINE_PERMISSION_GUARD_CONFIG";
@@ -262,7 +262,8 @@ function mergeLevels(
 			);
 			continue;
 		}
-		const base = out[name] ?? BUILTIN_LEVELS[name];
+		const key = LEVEL_ALIASES[name] ?? name;
+		const base = out[key] ?? BUILTIN_LEVELS[key];
 		// 允许 `"shell_commands": ["cat"]` 和 `"shell_commands": { "allow": ["cat"] }` 两种写法。
 		const pickAllow = (value: unknown): unknown => {
 			if (Array.isArray(value) || typeof value === "string") {
@@ -283,7 +284,7 @@ function mergeLevels(
 			);
 			continue;
 		}
-		out[name] = {
+		out[key] = {
 			description:
 				typeof record.description === "string"
 					? record.description
@@ -294,7 +295,7 @@ function mergeLevels(
 			clineTools: {
 				allow: toolsRaw === undefined ? (base?.clineTools.allow ?? []) : tools,
 			},
-			apis: base?.apis,
+			apis: parseApis(record.apis, base, key),
 		};
 	}
 }
@@ -320,6 +321,39 @@ function allowsRm(patterns: readonly string[]): boolean {
 		}
 	}
 	return false;
+}
+
+/** 解析档位的 `apis` 段（Phase 2）：allowKinds / allow / deny。 */
+function parseApis(
+	raw: unknown,
+	base: LevelDefinition | undefined,
+	level: string,
+): LevelDefinition["apis"] {
+	const inherited = base?.apis;
+	const fallback: ApiKind[] =
+		inherited?.allowKinds ?? LEVEL_API_KINDS[level] ?? [];
+	if (raw === undefined) {
+		return {
+			allowKinds: fallback,
+			allow: inherited?.allow,
+			deny: inherited?.deny,
+		};
+	}
+	if (typeof raw !== "object" || raw === null) {
+		return inherited;
+	}
+	const record = raw as Record<string, unknown>;
+	const kinds = Array.isArray(record.allowKinds)
+		? record.allowKinds.filter(
+				(entry): entry is ApiKind =>
+					entry === "read" || entry === "write" || entry === "delete",
+			)
+		: fallback;
+	return {
+		allowKinds: kinds,
+		allow: toArray(record.allow) ?? inherited?.allow,
+		deny: toArray(record.deny) ?? inherited?.deny,
+	};
 }
 
 export function normalizePathGroups(
@@ -369,13 +403,17 @@ export function normalizePathGroups(
 				);
 				return;
 			}
-			const definition = levels[levelName];
+			const canonicalName = levels[levelName]
+				? levelName
+				: LEVEL_ALIASES[levelName];
+			const definition = canonicalName ? levels[canonicalName] : undefined;
 			if (!definition) {
 				errors.push(
 					`${file.path}: ${groupId} 引用了未定义的档位 "${levelName}"（可用：${Object.keys(levels).join(", ")}）`,
 				);
 				return;
 			}
+			const levelKey = canonicalName ?? levelName;
 			const reason = typeof group.reason === "string" ? group.reason : undefined;
 			const description =
 				typeof group.description === "string" ? group.description : undefined;
@@ -393,7 +431,7 @@ export function normalizePathGroups(
 						command: kind === "shell" ? [...allow] : undefined,
 						tools: kind === "tool" ? [...allow] : undefined,
 						subjectKind: kind === "shell" ? "command" : "path",
-						level: levelName,
+						level: levelKey,
 						priority: PATH_GROUP_BASE_PRIORITY - cursor,
 						description,
 						sourceRank: file.sourceRank,
@@ -408,7 +446,7 @@ export function normalizePathGroups(
 					user: users,
 					path: pathPatterns,
 					subjectKind: kind === "shell" ? "command" : "path",
-					level: levelName,
+					level: levelKey,
 					priority: PATH_GROUP_BASE_PRIORITY - cursor,
 					reason,
 					description,

@@ -284,3 +284,116 @@ describe("v4 不变量与校验", () => {
 	});
 });
 
+
+/** Phase 2：脚本内容按档位的 API 白名单判定。 */
+describe("Phase 2：脚本按档判定", () => {
+	function scriptRun(level: string, name: string, body: string) {
+		writeFileSync(join(workspace, name), body, "utf8");
+		return decide(
+			[{ id: "t", path: TARGET, level }],
+			"run_commands",
+			`python ${name}`,
+		);
+	}
+
+	test("read_only：只读脚本能跑（不再被内容路径层拒）", () => {
+		const result = scriptRun(
+			"read_only",
+			"p2_read.py",
+			`print(open("${TARGET}").read())\n`,
+		);
+		expect(result.decision).not.toBe("deny");
+	});
+
+	test("read_only：写 / 删脚本一律拒（档位 .api）", () => {
+		const write = scriptRun(
+			"read_only",
+			"p2_write.py",
+			`open("${TARGET}", "w").write("x")\n`,
+		);
+		expect(write.decision).toBe("deny");
+		expect(write.ruleId).toBe("read_only.api");
+
+		const remove = scriptRun(
+			"read_only",
+			"p2_rm.py",
+			`import os\nos.remove("${TARGET}")\n`,
+		);
+		expect(remove.decision).toBe("deny");
+		expect(remove.ruleId).toBe("read_only.api");
+	});
+
+	test("write_no_delete：写放行、删仍拒", () => {
+		const write = scriptRun(
+			"write_no_delete",
+			"p2_write2.py",
+			`open("${TARGET}", "w").write("x")\n`,
+		);
+		expect(write.decision).not.toBe("deny");
+
+		const remove = scriptRun(
+			"write_no_delete",
+			"p2_rm2.py",
+			`import os\nos.remove("${TARGET}")\n`,
+		);
+		expect(remove.decision).toBe("deny");
+		expect(remove.ruleId).toBe("write_no_delete.api");
+	});
+
+	test("delete：删脚本也放行", () => {
+		const remove = scriptRun(
+			"delete",
+			"p2_rm3.py",
+			`import os\nos.remove("${TARGET}")\n`,
+		);
+		expect(remove.decision).not.toBe("deny");
+	});
+
+	test("opaque（exec/base64/命令替换）在任何档位都拒", () => {
+		for (const level of ["read_only", "write_no_delete", "delete"]) {
+			const result = scriptRun(
+				level,
+				`p2_exec_${level}.py`,
+				`import base64\ntarget = "${TARGET}"\nexec(base64.b64decode("cHJpbnQoMSk="))\n`,
+			);
+			expect(result.decision).toBe("deny");
+			expect(result.ruleId).toBe(`${level}.api`);
+		}
+	});
+
+	test("自定义 apis.allow 可以给某档额外放行一个 API", () => {
+		const levels = {
+			read_only: {
+				apis: { allowKinds: ["read"], allow: ["numpy\\.load"] },
+			},
+		};
+		writeFileSync(
+			join(workspace, "p2_numpy.py"),
+			`import numpy\ndata = numpy.load("${TARGET}")\n`,
+			"utf8",
+		);
+		const allowed = decide(
+			[{ id: "t", path: TARGET, level: "read_only" }],
+			"run_commands",
+			"python p2_numpy.py",
+			levels,
+		);
+		expect(allowed.decision).not.toBe("deny");
+	});
+
+	test("`write` 是 write_no_delete 的别名，行为一致", () => {
+		const alias = scriptRun(
+			"write",
+			"p2_alias.py",
+			`open("${TARGET}", "w").write("x")\n`,
+		);
+		expect(alias.decision).not.toBe("deny");
+		const remove = scriptRun(
+			"write",
+			"p2_alias_rm.py",
+			`import os\nos.remove("${TARGET}")\n`,
+		);
+		expect(remove.decision).toBe("deny");
+	});
+});
+

@@ -203,7 +203,7 @@ export function matchesCommand(
 	return subject.raw.includes(pattern);
 }
 
-function ruleMatches(
+export function ruleMatches(
 	rule: Rule,
 	subject: Subject,
 	toolName: string,

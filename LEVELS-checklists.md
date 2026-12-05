@@ -1,7 +1,8 @@
 # v4 档位清单（草稿，待你批注）
 
 > **状态（2026-12-05）**：A/B/C/D 全部按"我的推荐"确认；四档的 shell 命令清单已落地到
-> `src/levels.ts`（内置 `no_read` / `read_only` / `write` / `delete`）；`apis` 一栏留给 **Phase 2**。
+> `src/levels.ts`（`no_read` / `read_only` / `write_no_delete` / `delete`，旧名 `write` 为别名）；
+> `apis` 词表同样落在 `src/levels.ts`（`API_RULES` + 每档 `allowKinds`），Phase 2 已接进 guard。
 > 用法：直接在表里删/加/改；**「争议点」那张表是重点**，每条我给了推荐 + 备选。
 > 确认后我按它生成 `levels` 默认定义、校验器规则、以及按档位断言的攻击测试。
 

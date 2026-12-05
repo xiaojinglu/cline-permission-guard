@@ -202,7 +202,7 @@ else if (policy.autoApprove === false) await this.requestToolApproval(...); // �
 "paths": [
   { "path": "~/.ssh/id_rsa", "level": "read_only" },       // 读放行，改/删/复制全拒
   { "path": "~/.ssh/**",     "level": "no_read"    },       // 整个目录不可读
-  { "path": "~/.cline/permission-policy.json", "level": "write" },  // 可写不可删
+  { "path": "~/.cline/permission-policy.json", "level": "write_no_delete" },  // 可写不可删
   { "path": "~/work/**",     "level": "delete"    },       // 全放行
   { "path": "**/prod/**", "level": "custom",               // ask 只能走 custom
     "shell_commands": [{ "match": "*", "decision": "ask" }] }
@@ -210,8 +210,10 @@ else if (policy.autoApprove === false) await this.requestToolApproval(...); // �
 ```
 
 四条不变量：**四档只产出 allow/deny**（ask 会让"只读"变"可写"）、**档位全覆盖**（未列入即拒）、
-**档位内 `unanalyzable` 强制 deny**、**`write` 不含 delete**。
-档位可覆盖（`levels.read_only.shell_commands.allow`），但**不许写 `decision`/`ask`**。
+**档位内 `unanalyzable` 强制 deny**、**`write_no_delete` 不含 delete**（旧名 `write` 是别名）。
+档位可覆盖（`levels.read_only.shell_commands.allow` / `levels.read_only.apis.allowKinds`），
+但**不许写 `decision`/`ask`**。Phase 2 起，脚本内容按档位的 `apis` 白名单判（`read`/`write`/`delete` 类别），
+`exec`/`eval`/`base64`/命令替换这类看不透的构造任何档位都拒。
 完整示例：`examples/permission-policy.v4.json`；迁移：`bun scripts/migrate-policy.ts <file> --levels`。
 详见 `GUIDE.md` §4.0。
 

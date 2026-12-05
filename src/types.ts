@@ -72,6 +72,9 @@ export interface AuditConfig {
  * v4「档位」定义：只描述"允许什么"，不允许写 decision（I1：四档只产出 allow/deny）。
  * 展开时自动补一层 `match: "*" → deny`（I2：全覆盖）。
  */
+/** 脚本里一个文件操作属于哪一类（档位据此放行）。 */
+export type ApiKind = "read" | "write" | "delete";
+
 export interface LevelDefinition {
 	description?: string;
 	/** 允许的 shell 命令 pattern（与 v3 `match` 同构）。 */
@@ -79,10 +82,17 @@ export interface LevelDefinition {
 	/** 允许的 Cline 工具名（glob）。 */
 	clineTools: { allow: string[] };
 	/**
-	 * 脚本内容里允许出现的 API（Phase 2 使用；白名单语义：未列出即拒）。
-	 * 按语言分节。
+	 * 脚本内容里允许的 API（Phase 2，白名单语义）。
+	 *   allowKinds：允许的操作类别；默认由档位决定（read_only=read …）
+	 *   allow：额外放行的 API 正则
+	 *   deny：额外禁止的 API 正则（优先级最高）
+	 * `opaque`（exec/eval/base64/命令替换…）任何档位都拒，不受这里影响。
 	 */
-	apis?: Record<string, { allow: string[] }>;
+	apis?: {
+		allowKinds?: ApiKind[];
+		allow?: string[];
+		deny?: string[];
+	};
 }
 
 export interface Policy {

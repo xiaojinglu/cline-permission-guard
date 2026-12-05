@@ -19,6 +19,7 @@ import {
 	statSync,
 } from "node:fs";
 import { dirname, extname, resolve } from "node:path";
+import { API_RULES, type ApiKind } from "./levels";
 import { canonicalize } from "./paths";
 
 const MAX_BYTES = 256 * 1024;
@@ -468,6 +469,66 @@ export function isDestructiveAndDynamic(text: string): boolean {
 		firstHit(text, DESTRUCTIVE) !== undefined &&
 		firstHit(text, DYNAMIC) !== undefined
 	);
+}
+
+/** 一条 API 违规（Phase 2：按档位判定脚本内容）。 */
+export interface ApiFinding {
+	kind: ApiKind | "opaque" | "denied";
+	note: string;
+	line: number;
+}
+
+/**
+ * 按档位的 API 白名单检查脚本内容（Phase 2）。
+ *   opaque（exec/eval/base64/命令替换…）→ 一律命中（任何档位都拒）
+ *   其它 API：kind 不在 allowKinds 里 → 命中；命中 deny 正则 → 命中
+ *   allow 正则可对个别 API 额外放行
+ */
+export function scanApis(
+	text: string,
+	policy: {
+		allowKinds: readonly ApiKind[];
+		allow?: readonly RegExp[];
+		deny?: readonly RegExp[];
+	},
+): ApiFinding[] {
+	const findings: ApiFinding[] = [];
+	for (const rule of API_RULES) {
+		const match = new RegExp(rule.pattern).exec(text);
+		if (!match) {
+			continue;
+		}
+		const snippet = match[0] ?? "";
+		if (policy.allow?.some((pattern) => pattern.test(snippet))) {
+			continue;
+		}
+		if (rule.kind === "opaque") {
+			findings.push({
+				kind: "opaque",
+				note: rule.note,
+				line: lineOf(text, match.index),
+			});
+			continue;
+		}
+		if (!policy.allowKinds.includes(rule.kind)) {
+			findings.push({
+				kind: rule.kind,
+				note: rule.note,
+				line: lineOf(text, match.index),
+			});
+		}
+	}
+	for (const pattern of policy.deny ?? []) {
+		const match = pattern.exec(text);
+		if (match) {
+			findings.push({
+				kind: "denied",
+				note: `档位显式禁止: ${pattern.source}`,
+				line: lineOf(text, match.index),
+			});
+		}
+	}
+	return findings;
 }
 
 export interface InlineFinding {

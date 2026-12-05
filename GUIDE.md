@@ -179,7 +179,7 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 "paths": [
   { "path": "~/.ssh/id_rsa",   "level": "read_only" },   // 读放行，改/删/复制全拒
   { "path": "~/.ssh/**",       "level": "no_read"    },   // 整个目录不可读
-  { "path": "~/.cline/permission-policy.json", "level": "write" },  // 可改不可删
+  { "path": "~/.cline/permission-policy.json", "level": "write_no_delete" },  // 可改不可删
   { "path": "~/projects/my-app/**", "level": "delete" },  // 全放行
   { "path": "**/prod/**", "level": "custom",              // 需要 ask 的只能走 custom
     "shell_commands": [{ "match": "*", "decision": "ask" }],
@@ -191,7 +191,7 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 |---|---|---|
 | `no_read` | 连 `ls`/`stat` 都不给 | 凭据目录、`.git/hooks` |
 | `read_only` | 能读内容与元数据，目标字节不变 | 私钥、只读配置 |
-| `write` | 可写**不可删**（`rm`/`mv`/`truncate` 仍拒） | 策略文件、生成产物 |
+| `write_no_delete` | 可写**不可删**（`rm`/`mv`/`truncate` 仍拒） | 策略文件、生成产物 |
 | `delete` | 读 + 写 + 删 | 自己的工作目录 |
 
 四条不变量（校验器会拦）：
@@ -201,15 +201,35 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 | I1 | 四档**只产出 allow/deny** | `ask` 等于"点一下就把只读变成可写"，档位就没意义了 |
 | I2 | 档位**全覆盖** | 没进 allow 的一律 deny，不落到 `defaults.decision` |
 | I3 | 档位内 `unanalyzable` 强制 **deny** | 否则又开了一条"问一下→放行"的后门 |
-| I4 | `write` **不含 delete** | `write` = 可写不可删（`write_no_delete`） |
+| I4 | `write` **不含 delete** | `write_no_delete` = 可写不可删（旧名 `write` 是别名） |
 
 想改某档的清单？覆盖同名档位即可（覆盖=替换，不写全量；**不允许写 `decision`/`ask`**）：
 
 ```jsonc
 "levels": {
-  "read_only": { "shell_commands": { "allow": ["cat", "head", "stat", "jq"] } }
+  "read_only": {
+    "shell_commands": { "allow": ["cat", "head", "stat", "jq"] },
+    "apis": {
+      "allowKinds": ["read"],              // 允许的 API 类别：read / write / delete
+      "allow": ["numpy\\.load"],            // 额外放行某个 API（正则）
+      "deny": ["^os\\.listdir"]             // 显式禁止（优先级最高）
+    }
+  }
 }
 ```
+
+**Phase 2：脚本按档判定**（`apis` 白名单）。当一次调用碰到档位路径时，脚本内容不再用全局
+needle/destructive 判，而是按该档位允许的 API 类别判：
+
+| 档位 | 允许的 API 类别 | 效果 |
+|---|---|---|
+| `no_read` | （无） | 任何文件 API 都拒 |
+| `read_only` | `read` | `open(...,"r")`/`.read()`/`listdir`/`glob` 放行；`open(...,"w")`、`os.remove` 拒 |
+| `write_no_delete` | `read` + `write` | 写放行；`os.remove`/`shutil.rmtree`/`Path.unlink` 拒 |
+| `delete` | `read` + `write` + `delete` | 三类都放行 |
+
+`exec`/`eval`/`base64`/`chr`/`os.environ`/`$(...)`/`sh -c` 这类**看不透的构造在任何档位都拒**（A3）。
+实测矩阵在 `test/levels.test.ts` 的「Phase 2：脚本按档判定」一组（7 例）。
 
 完整示例：`examples/permission-policy.v4.json`。迁移：`bun scripts/migrate-policy.ts <file> --levels`（猜不准的组会保持 v3 写法并报告，绝不乱动）。
 
@@ -286,7 +306,7 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 
 ---
 
-## 5. 测试用例说明（10 个文件 / 共 197 例）
+## 5. 测试用例说明（10 个文件 / 共 204 例）
 
 ```bash
 bun test                                  # 全部
@@ -305,7 +325,7 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 | `engine.test.ts` | 9 | shell 词法/语义 | 引号与转义、`cd` 追踪、重定向、`sh -c` 递归、`$(...)` 递归、整串被引号包住时重解析 |
 | `readonly-path.test.ts` | 6 | "单文件只读"配方 | 读放行 / 编辑拒 / 删除拒 / 重定向拒 / 同目录其它文件仍全禁 / `allow_auto_approve` 生效 |
 | `attack-drill.test.ts` | 52 | **攻防演练**（见 §6.1） | 49 条真实绕过手法（删除/外泄/变造/混淆/间接/内联）全部 deny + 3 条明确记录的边界 |
-| `levels.test.ts` | 17 | **v4 档位** | 四档语义（read_only/write/delete/no_read 各一组）、I2 全覆盖、I3 unanalyzable 强制 deny、`apply_patch` 删除需要 delete 档、未知档位/混用/写 ask 的配置报错、档位可覆盖、v3 向后兼容、先命中先赢 |
+| `levels.test.ts` | 24 | **v4 档位** | 四档语义（read_only/write_no_delete/delete/no_read 各一组）、I2 全覆盖、I3 unanalyzable 强制 deny、`apply_patch` 删除需要 delete 档、未知档位/混用/写 ask 的配置报错、档位可覆盖、v3 向后兼容、先命中先赢；**Phase 2**：只读脚本放行 / 写删脚本按档拒、opaque 任何档位都拒、`apis.allow` 额外放行、`write` 别名 |
 
 **这些用例不是摆设**，它们抓出过 10 个真实问题（已修）：
 

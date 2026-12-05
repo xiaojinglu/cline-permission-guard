@@ -159,9 +159,9 @@ export function migrateToLevels(document: Json): {
 		} else if (allAllow && catchAllAllow) {
 			level = "delete";
 		} else if (catchAllAllow && denyOnlyDelete) {
-			level = "write";
+			level = "write_no_delete";
 		} else if (!catchAllAllow && catchAllDeny) {
-			level = allowIsWrite ? "write" : "read_only";
+			level = allowIsWrite ? "write_no_delete" : "read_only";
 		}
 		if (!level) {
 			changes.push(
