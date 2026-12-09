@@ -1,0 +1,117 @@
+{
+	"_note": "v4 档位制：path + level（no_read / read_only / write_no_delete / delete / custom）。四档只产出 allow/deny，ask 只能写在 custom 组里。 —— 本文件是 macOS 实机在用的配置（路径写死成 /Users/xiaojing/…），抄的时候换成自己的家目录。",
+	"version": 4,
+	"defaults": {
+		"decision": "ask",
+		"unanalyzable": "ask",
+		"case_insensitive": "auto"
+	},
+	"allow_auto_approve": true,
+	"on_config_error": "deny_all",
+	"rewrite_paths": false,
+	"audit": {
+		"enabled": true,
+		"path": "~/.cline/permission-audit.jsonl"
+	},
+	"scan_scripts": true,
+	"on_unreadable_script": "deny",
+	"deny_uninspectable": true,
+	"uninspectable_allowlist": [
+		"python",
+		"python3"
+	],
+	"deny_destructive_scripts": true,
+	"deny_unscanned_execution": true,
+	"deny_deep_commands": true,
+	"deep_command_allowlist": [
+		"git",
+		"java",
+		"javac",
+		"mvn",
+		"mvnw",
+		"gradle",
+		"gradlew",
+		"bun",
+		"npm",
+		"npx",
+		"pnpm",
+		"yarn",
+		"make",
+		"cmake",
+		"go",
+		"cargo",
+		"rustc",
+		"gcc",
+		"clang",
+		"pip",
+		"pip3"
+	],
+	"scan_ignore": [
+		"/Users/xiaojing/cline-permission-guard/scripts/verify-policy.ts",
+		"/Users/xiaojing/cline-permission-guard/scripts/build-doc.ts",
+		"/Users/xiaojing/cline-permission-guard/scripts/check.ts",
+		"/Users/xiaojing/cline-permission-guard/src/levels.ts"
+	],
+	"rules": [
+		{
+			"id": "meta-tools-allow",
+			"tools": [
+				"ask_question",
+				"ask_followup_question",
+				"search_codebase",
+				"spawn_agent",
+				"ux_verifier"
+			],
+			"decision": "allow",
+			"reason": "无路径主体的元工具：不看文件、不执行命令"
+		}
+	],
+	"paths": [
+		{
+			"id": "policy-file",
+			"path": "/Users/xiaojing/.cline/permission-policy.json",
+			"level": "read_only"
+		},
+		{
+			"id": "credentials",
+			"path": [
+				"~/.aws/**",
+				"~/.config/gcloud/**",
+				"**/.env",
+				"**/*.pem",
+				"**/id_rsa"
+			],
+			"description": "凭据类文件：一律拒绝（上面的 test-key 已单独放行读）",
+			"level": "no_read"
+		},
+		{
+			"id": "git-hooks",
+			"path": "**/.git/hooks/**",
+			"description": "git hook 会在 commit/push 时执行任意代码",
+			"level": "no_read"
+		},
+		{
+			"id": "guard-repo-allow",
+			"path": [
+				"/Users/xiaojing/Documents/cline-permission-guard",
+				"/Users/xiaojing/Documents/cline-permission-guard/**"
+			],
+			"description": "本插件仓库：目录内读/写/删一律 allow，不弹窗（凭据文件与 .git/hooks 仍由前面的规则拦）",
+			"level": "delete"
+		},
+		{
+			"id": "home-write",
+			"path": [
+				"/Users/xiaojing/Documents/cline_policy/",
+				"/Users/xiaojing/Documents/cline_policy/**"
+			],
+			"level": "delete"
+		},
+		{
+			"id": "machine-readonly",
+			"path": "*",
+			"description": "其它所有本机路径：只读（写/删/提权/未列白名单的命令一律拒）",
+			"level": "read_only"
+		}
+	]
+}
