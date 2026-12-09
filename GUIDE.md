@@ -248,6 +248,11 @@ needle/destructive 判，而是按该档位允许的 API 类别判：
 
 覆盖率测试里有「工具语料」一组（14 个工具名）专门盯这件事，包括**断言 `run_commands` / `execute_command` / `web_fetch` / `mcp_*` 不出现在任何档位里**。
 
+**解释器 / 构建工具**：`python`、`node`、`bun`、`java`、`bash`、`make`、`npm`… 从 **`write_no_delete`** 档起允许（它们会写产物/依赖/缓存），
+`read_only` 档保持"不执行任意代码"（静态看不见脚本要干什么）。真正碰到受管路径时由 `apis` 白名单判读写删边界；
+`sh -c` / `bash -c` 不在档内（另有 `deny_uninspectable` 兜底）。
+`git` 的**全局参数形态**（`git -C <path> log`、`--git-dir=` …）也被正确归类；`npm uninstall` / `pip uninstall` 仍归 delete。
+
 完整示例：`examples/permission-policy.json`（v4，逐键注释）。
 迁移：`bun scripts/migrate-policy.ts <file> --levels`（猜不准的组会保持 v3 写法并报告，绝不乱动）。
 
@@ -372,7 +377,7 @@ bun test test/levels-coverage.test.ts   # 会打印覆盖率数字
 |---|---|---|
 | 阶梯结构 | 四档定义本身 | 每档 allow ⊇ 下一档（合集）、增量非空（互斥）、`no_read` 为空集、`write_no_delete` 不含 delete |
 | example 同步 | `examples/permission-policy.json` | 四档的 shell/tools/apis 清单与 `src/levels.ts` **完全相等**（`bun scripts/sync-example-levels.ts` 生成，CI 里 `--check`） |
-| 命令语料 | 111 条（read 48 / write 34 / delete 17 / 故意不进档 12） | 每条都被"最小允许档位"**精确**归类：既不漏（该允许却四档都不允许），也不越权（写命令被 read_only 放行） |
+| 命令语料 | 118 条（read 51 / write 40 / delete 18 / 故意不进档 9） | 每条都被"最小允许档位"**精确**归类：既不漏（该允许却四档都不允许），也不越权（写命令被 read_only 放行） |
 | API 语料 | 96 条（Python 36 / Shell 25 / Java 19 / Node 16；read 25 / write 29 / delete 17 / opaque 25） | 词表（130 条规则）**100% 命中且 kind 正确** |
 | 良性语料 | 17 条（含 JS/Java 里的 `a > b`） | **0 误报**；未知语言时也不误报（歧义规则只在语言确定时才判） |
 | 工具语料 | 14 个工具名（读 4 / 写 5 / 通道 2 / 无关 3） | 读→`read_only`、写→`write_no_delete` 精确覆盖；**通道（`run_commands`）与无关工具（`web_fetch`/`mcp_*`）不得出现在任何档位里** |
@@ -385,6 +390,7 @@ bun test test/levels-coverage.test.ts   # 会打印覆盖率数字
 4. `git clean -fd` 没被 delete 档覆盖
 5. 跨语言误报：JS 的 `a > b` 命中 shell 重定向规则 → 加了 `detectLangs()`（扩展名 / shebang / 解释器）+ `ambiguous` 规则只在语言确定时判
 6. **重定向写入完全没被档位管**：`cat a > 目标` 在 read_only 档会被 `cat` 的 allow 放行 → 现在 `>`/`>>` 的目标路径必须允许 write（`<level>.redirect`），`>` 与 `>>` 都算 write
+7. **`git -C <path> log` 这类全局参数形态匹配不到**（前缀写法只认 `git log`）；**解释器/构建工具（python/bun/bash/make…）压根不在任何档位里** → git 规则改成容忍全局参数；解释器与构建工具放进 write 档（`read_only` 仍不执行任意代码），`npm uninstall`/`pip uninstall` 仍归 delete
 
 ---
 

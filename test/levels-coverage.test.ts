@@ -209,18 +209,27 @@ const COMMAND_CORPUS: Array<{ raw: string; kind: ApiKind | "none" }> = [
 	{ raw: "npm uninstall x", kind: "delete" },
 	{ raw: "pip uninstall x", kind: "delete" },
 	{ raw: "docker rm c", kind: "delete" },
+	// ── 解释器 / 构建工具：从 write 档起允许（read_only 不执行任意代码）
+	{ raw: "python x.py", kind: "write" },
+	{ raw: "bash x.sh", kind: "write" },
+	{ raw: "bun test", kind: "write" },
+	{ raw: "npm run build", kind: "write" },
+	{ raw: "make", kind: "write" },
+	// ── git 全局参数形态（-C <path>）也要被正确归类
+	{ raw: "git -C /tmp log", kind: "read" },
+	{ raw: "git -C /tmp status", kind: "read" },
+	{ raw: "git -C /tmp commit -m x", kind: "write" },
+	{ raw: "git -C /tmp reset --hard", kind: "delete" },
+	{ raw: "cd /tmp", kind: "read" },
 	// ── 不进任何档（故意留空，靠 I2 兜底 deny）
 	{ raw: "sudo ls", kind: "none" },
 	{ raw: "awk '{print}' /x", kind: "none" },
 	{ raw: "ln -s a b", kind: "none" },
 	{ raw: "dd if=a of=b", kind: "none" },
-	{ raw: "make", kind: "none" },
-	{ raw: "npm run build", kind: "none" },
 	{ raw: "docker run x", kind: "none" },
 	{ raw: "xargs rm", kind: "none" },
 	{ raw: "sh -c 'rm x'", kind: "none" },
 	{ raw: "curl http://x", kind: "none" },
-	{ raw: "python x.py", kind: "none" },
 	{ raw: "git push origin main", kind: "none" },
 ];
 

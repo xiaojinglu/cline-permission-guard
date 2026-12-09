@@ -117,10 +117,16 @@ const READ_ONLY_SHELL = [
 	"jq",
 	"yq",
 	"xmllint",
+	// 只改 shell 状态，不碰文件
+	"cd",
+	"pushd",
+	"popd",
 	// 带参数的例外：find / sed / tar / git 只有特定形态才是只读
 	"/^find\\b(?![^\\n]*(?:-delete|-exec|-execdir|-ok|-fprint|-fprint0|-fprintf|-fls|--to-command))/",
 	"/^sed\\b(?![^\\n]*(?:-i|--in-place))/",
 	"/^tar\\b(?=[^\\n]*(?:\\s-t[a-zA-Z]*\\b|\\s--list\\b))(?![^\\n]*(?:--delete|--remove-files|--to-command|\\s-x\\b|\\s-c\\b))/",
+	// git 只读子命令：容忍全局参数（`git -C <path> log` / `--git-dir=` …）
+	"/^git\\b[^|;]*\\s(?:log|show|diff|status|blame|ls-files|ls-tree|ls-remote|reflog|cat-file|rev-parse|rev-list|describe|shortlog|show-ref|for-each-ref|whatchanged|name-rev|merge-base|verify-commit|check-ignore|count-objects)\\b/",
 	"git log",
 	"git show",
 	"git diff",
@@ -190,6 +196,45 @@ const WRITE_EXTRA_SHELL = [
 	// 下载到文件（不带 -o/-O 只到 stdout = read）
 	"/^curl\\b[^\\n]*(?:\\s-o\\s|\\s-o[A-Za-z]|\\s--output\\b|\\s-O\\b)/",
 	"/^wget\\b/",
+	// 解释器 / 构建工具 / 包管理：它们**会写**（产物、依赖、缓存），所以从 write 档起才允许；
+	// read_only 档保持"不执行任意代码"（脚本能做的事太多，静态看不见）。
+	// 真正碰受管路径时由 Phase 2 的 apis 白名单判读写删边界；`sh -c` 这类不给（另有 uninspectable 兜底）。
+	"python",
+	"python3",
+	"python*",
+	"node",
+	"nodejs",
+	"deno",
+	"perl",
+	"ruby",
+	"php",
+	"Rscript",
+	"java",
+	"javac",
+	"mvn",
+	"mvnw",
+	"gradle",
+	"gradlew",
+	"make",
+	"cmake",
+	"npx",
+	"poetry",
+	// 包管理器：installed 形态算 write，但 remove/uninstall 属于 delete，必须排除
+	"/^(?:bun|npm|yarn|pnpm)\\b(?![^\\n]*\\s(?:uninstall|remove)\\b)/",
+	"/^pip3?\\b(?![^\\n]*\\s(?:uninstall|remove)\\b)/",
+	"cargo",
+	"rustc",
+	"go",
+	"gcc",
+	"clang",
+	"tsc",
+	"eslint",
+	"prettier",
+	"jest",
+	"vitest",
+	"pytest",
+	"/^(?:sh|bash|zsh|dash|ksh|fish)\\b(?![^\\n]*\\s-c\\b)/",
+	"source",
 	// 包管理（会写 node_modules / site-packages）
 	"npm install",
 	"npm i",
@@ -202,9 +247,9 @@ const WRITE_EXTRA_SHELL = [
 	"cargo add",
 	"go get",
 	// git 写工作区（push 永不进档；checkout -- / restore 丢弃改动属于"删"，排除）
-	"/^git\\s+(?:add|commit|stash|switch|merge|cherry-pick|apply|am|update-index)\\b/",
-	"/^git\\s+checkout\\b(?!\\s+--)/",
-	"/^git\\s+restore\\b(?=[^\\n]*--staged)/",
+	"/^git\\b[^|;]*\\s(?:add|commit|stash|switch|merge|cherry-pick|apply|am|update-index)\\b/",
+	"/^git\\b[^|;]*\\scheckout\\b(?!.*\\s--)/",
+	"/^git\\b[^|;]*\\srestore\\b(?=[^\\n]*--staged)/",
 ];
 
 /** 删：目标消失或不可恢复。 */
@@ -220,9 +265,9 @@ const DELETE_EXTRA_SHELL = [
 	"/^tar\\b[^\\n]*(?:--delete|--remove-files)/",
 	"/^zip\\b[^\\n]*\\s-d\\b/",
 	"/^rsync\\b[^\\n]*--delete/",
-	"/^git\\s+(?:rm|mv|reset\\s+--hard)\\b/",
-	"/^git\\s+clean\\s+-(?=[a-zA-Z]*f)[a-zA-Z]+/",
-	"/^git\\s+(?:checkout|restore)\\s+--\\s/",
+	"/^git\\b[^|;]*\\s(?:rm|mv|reset\\s+--hard)\\b/",
+	"/^git\\b[^|;]*\\sclean\\s+-(?=[a-zA-Z]*f)[a-zA-Z]+/",
+	"/^git\\b[^|;]*\\s(?:checkout|restore)\\s+--\\s/",
 	"/^7z\\b[^\\n]*\\sd\\b/",
 	"/^(?:yarn|pnpm)\\s+remove\\b/",
 	"/^npm\\s+(?:uninstall|remove)\\b/",
@@ -447,7 +492,7 @@ const SHELL_APIS: ApiRule[] = [
 	rule("shell", "read", "sed（无 -i）", "(?:^|[\\s;|&])sed\\s(?![^\\n]*(?:-i|--in-place))"),
 	rule("shell", "read", "find（无 -delete/-exec）", "(?:^|[\\s;|&])find\\s(?![^\\n]*(?:-delete|-exec|-execdir|-ok|-fprint|--to-command))"),
 	rule("shell", "read", "tar -t（列清单）", "(?:^|[\\s;|&])tar\\s+(?=-[a-zA-Z]*t)(?![^\\n]*(?:--delete|--remove-files|--to-command|\\s-I\\b|-[a-zA-Z]*[cxur]))"),
-	rule("shell", "read", "git log/show/diff/status/blame", "(?:^|[\\s;|&])git\\s+(?:log|show|diff|status|blame|ls-files|reflog|cat-file|rev-parse)\\b"),
+	rule("shell", "read", "git log/show/diff/status/blame", "(?:^|[\\s;|&])git\\b[^|;\\n]*\\s(?:log|show|diff|status|blame|ls-files|reflog|cat-file|rev-parse)\\b"),
 	rule("shell", "write", "tee", "(?:^|[\\s;|&])tee\\s"),
 	rule("shell", "write", "sed -i / perl -pi", "(?:^|[\\s;|&])(?:sed\\s+[^\\n]*(?:-i|--in-place)|perl\\s+[^\\n]*-[a-zA-Z]*i)"),
 	rule("shell", "write", "cp/install/rsync/scp/mktemp", "(?:^|[\\s;|&])(?:cp|install|rsync|scp|mktemp)\\s"),
@@ -462,7 +507,7 @@ const SHELL_APIS: ApiRule[] = [
 	rule("shell", "delete", "truncate / dd of=", "(?:^|[\\s;|&])(?:truncate\\s|dd\\s[^\\n]*\\bof=)"),
 	rule("shell", "delete", "find -delete / -exec rm", "(?:^|[\\s;|&])find\\s[^\\n]*(?:-delete|-exec\\s+rm)"),
 	rule("shell", "delete", "tar --delete / zip -d / rsync --delete", "(?:^|[\\s;|&])(?:tar\\s[^\\n]*--delete|zip\\s+(?=-[a-zA-Z]*d)|rsync\\s[^\\n]*--delete)"),
-	rule("shell", "delete", "git reset --hard / clean -f / rm", "(?:^|[\\s;|&])git\\s+(?:reset\\s+--hard|clean\\s+-[a-zA-Z]*f|rm|mv)\\b"),
+	rule("shell", "delete", "git reset --hard / clean -f / rm", "(?:^|[\\s;|&])git\\b[^|;\\n]*\\s(?:reset\\s+--hard|clean\\s+-[a-zA-Z]*f|rm|mv)\\b"),
 ];
 
 
