@@ -11,7 +11,7 @@ import { parseShell, SHELL_PROGRAMS, type ParsedShell, type SimpleCommand } from
 import { looksLikeScript } from "./scan";
 import type { Subject } from "./types";
 
-const MAX_SUBJECTS = 256;
+const MAX_SUBJECTS = 1024;
 const MAX_GLOB_VISITED = 5000;
 const MAX_GLOB_RESULTS = 512;
 
@@ -206,7 +206,8 @@ function commandCandidates(
 		if (!redirect.target.dynamic && redirect.target.value.length > 0) {
 			// `>` / `>>` 是**写**目标，`<` 只是读。
 			// 档位制靠这个 origin 判断"重定向写入需不需要 write 能力"。
-			const op = redirect.op ?? "";
+			// 注意 `2>` / `1>` / `&>` / `&>>` 也全是写，必须先剥掉 fd / `&` 前缀。
+			const op = (redirect.op ?? "").replace(/^\d*&?/, "");
 			const origin = op.startsWith(">") ? "redirect-write" : "redirect";
 			candidates.push({ raw: redirect.target.value, origin });
 		}
@@ -217,11 +218,16 @@ function commandCandidates(
 function toCommandSubject(
 	command: SimpleCommand,
 	options: ExtractOptions,
+	notes: string[] = [],
 ): Subject {
-	const paths = pathSubjectsFor(commandCandidates(command, options), {
-		...options,
-		cwd: command.cwd,
-	}).map((subject) =>
+	const paths = pathSubjectsFor(
+		commandCandidates(command, options),
+		{
+			...options,
+			cwd: command.cwd,
+		},
+		notes,
+	).map((subject) =>
 		subject.kind === "path"
 			? {
 					path: subject.path,
@@ -512,7 +518,23 @@ export function extractSubjects(options: ExtractOptions): Extraction {
 	const toolName = options.toolName;
 
 	const addCommand = (command: SimpleCommand): void => {
-		subjects.push(toCommandSubject(command, options));
+		subjects.push(toCommandSubject(command, options, opaque));
+		// `cat "$FILE"` / `rm "$1"`：这些参数完全是动态的，静态分析看不到任何路径。
+		// 原来直接丢掉 → 命令落 defaults，受管路径被无声放过。这里按"不可分析"处理。
+		if (PATH_TAKING_PROGRAMS.has(command.program)) {
+			for (const word of command.argv) {
+				if (!word.dynamic) {
+					continue;
+				}
+				const value = word.value.trim();
+				// 有静态前缀的（`~/.ssh/$NAME`）交给静态部分去匹配；这里只抓
+				// 整个参数都是变量/命令替换的情况。
+				if (value.length === 0 || !/^[$`]/.test(value)) {
+					continue;
+				}
+				opaque.push(`动态路径参数（无法静态解析）: ${value}`);
+			}
+		}
 		scriptPaths.push(...scriptsForCommand(command, options));
 		// `./dist/tool` / `<ws>/build/app`: a file invoked by path, not via PATH.
 		const programWord = command.argv.find(
@@ -650,13 +672,16 @@ export function extractSubjects(options: ExtractOptions): Extraction {
 			...pathSubjectsFor(
 				collectPatchPaths(patch).map((raw) => ({ raw, origin: "patch" })),
 				options,
+				opaque,
 			),
 		);
 	} else if (toolName === "editor") {
 		const record = asRecord(options.input);
 		const path = record?.path;
 		if (typeof path === "string") {
-			subjects.push(...pathSubjectsFor([{ raw: path, origin: "path" }], options));
+			subjects.push(
+				...pathSubjectsFor([{ raw: path, origin: "path" }], options, opaque),
+			);
 		}
 	} else if (toolName === "read_files") {
 		const paths: string[] = [];
@@ -667,6 +692,7 @@ export function extractSubjects(options: ExtractOptions): Extraction {
 					.filter((value) => value.trim().length > 0)
 					.map((raw) => ({ raw, origin: "files" })),
 				options,
+				opaque,
 			),
 		);
 	} else {
@@ -678,6 +704,7 @@ export function extractSubjects(options: ExtractOptions): Extraction {
 				...pathSubjectsFor(
 					paths.map((raw) => ({ raw, origin: "generic" })),
 					options,
+					opaque,
 				),
 			);
 		}
@@ -877,16 +904,23 @@ function looksLikePath(value: string): boolean {
 function pathSubjectsFor(
 	candidates: Array<{ raw: string; origin: string }>,
 	options: ExtractOptions,
+	notes?: string[],
 ): Subject[] {
 	const subjects: Subject[] = [];
+	let truncated = false;
 	for (const candidate of candidates) {
 		if (subjects.length >= MAX_SUBJECTS) {
+			truncated = true;
 			break;
 		}
 		const expanded = hasGlobMagic(candidate.raw)
 			? expandGlobPattern(candidate.raw, options.cwd)
 			: [candidate.raw];
 		for (const raw of expanded) {
+			if (subjects.length >= MAX_SUBJECTS) {
+				truncated = true;
+				break;
+			}
 			const resolved = canonicalize(raw, {
 				cwd: options.cwd,
 				env: options.env,
@@ -898,6 +932,13 @@ function pathSubjectsFor(
 				origin: candidate.origin,
 			});
 		}
+	}
+	// Fail closed: an overflowing input must not silently lose the paths that
+	// were never evaluated (the 257th argument could be the protected one).
+	if (truncated) {
+		notes?.push(
+			`路径数量超过上限 ${MAX_SUBJECTS}，剩余路径未评估（按不可分析处理）`,
+		);
 	}
 	return subjects;
 }

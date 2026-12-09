@@ -1,5 +1,5 @@
-import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from "node:path";
-import { realpathSync, statSync } from "node:fs";
+import { lstatSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, normalize, sep } from "node:path";
 import { hasGlobMagic, matchGlob, splitStaticPrefix, toPosixPath } from "./glob";
 
 export interface ResolvedPath {
@@ -58,30 +58,49 @@ export function expandShellVars(
 }
 
 /**
- * Resolve symlinks for the longest existing ancestor, then re-append the
- * not-yet-existing tail. This is what makes `/tmp/x` and `/private/tmp/x`
- * compare equal on macOS, and it also resolves `~/link/../../etc`.
+ * Resolve a path the way the kernel does: walk segments left→right and follow
+ * each symlink **as it is reached**, so `..` is applied to the *resolved* parent.
+ *
+ * `path.normalize()` collapses `..` textually first, which is wrong when a
+ * symlink sits in front of it: for `link -> /private/etc`, the kernel opens
+ * `link/../etc/hosts` = `/private/etc/hosts`, while lexical normalisation
+ * yields `<cwd>/etc/hosts` — a completely different (and usually allowed) file.
+ * That mismatch is a real bypass, so the real path must be computed this way.
+ *
+ * Non-existent tails are kept textually (like `realpath -m`), which is what
+ * makes "create a new file under a denied directory" still resolve into it.
  */
 export function realpathBestEffort(absolutePath: string): string {
-	let current = absolutePath;
-	const tail: string[] = [];
-	for (let depth = 0; depth < 256; depth += 1) {
-		try {
-			const real = realpathSync.native(current);
-			const joined = tail.length > 0 ? join(real, ...tail.reverse()) : real;
-			// macOS can return NFD (decomposed) names for files created elsewhere;
-			// policies are authored in NFC, so normalise the kernel truth too.
-			return joined.normalize("NFC");
-		} catch {
-			const parent = dirname(current);
-			if (parent === current) {
-				return absolutePath.normalize("NFC");
-			}
-			tail.push(basename(current));
-			current = parent;
+	const segments = toPosixPath(absolutePath).split("/").filter(Boolean);
+	let current = "/";
+	for (const segment of segments) {
+		if (segment === ".") {
+			continue;
 		}
+		if (segment === "..") {
+			current = dirname(current);
+			continue;
+		}
+		const candidate = current === "/" ? `/${segment}` : `${current}/${segment}`;
+		let link = false;
+		try {
+			link = lstatSync(candidate, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
+		} catch {
+			link = false;
+		}
+		if (link) {
+			try {
+				// macOS can return NFD (decomposed) names for files created
+				// elsewhere; policies are authored in NFC.
+				current = realpathSync.native(candidate).normalize("NFC");
+				continue;
+			} catch {
+				// dangling symlink / ELOOP: fall through and keep it textual
+			}
+		}
+		current = candidate;
 	}
-	return absolutePath.normalize("NFC");
+	return current.normalize("NFC");
 }
 
 export function canonicalize(
@@ -125,14 +144,18 @@ export function canonicalize(
 		};
 	}
 
-	const normalized = (
-		isAbsolute(expanded) ? normalize(expanded) : resolve(options.cwd, expanded)
-	)
+	// NOTE: do **not** run `path.normalize`/`path.resolve` before the symlink walk —
+	// they collapse `..` lexically, which is exactly the bypass this resolver fixes
+	// (`link/../x` must be resolved as `(link → target)/../x`).
+	const absoluteInput = isAbsolute(expanded)
+		? expanded
+		: `${options.cwd.replace(/\/+$/, "")}/${expanded}`;
+	const normalized = normalize(absoluteInput)
 		.normalize("NFC")
 		// `path.normalize` keeps a trailing separator, which would break exact
 		// pattern matches (`/a/b` vs `/a/b/`). Keep the root as-is.
 		.replace(/(.)\/+$/, "$1");
-	const realPath = realpathBestEffort(normalized);
+	const realPath = realpathBestEffort(absoluteInput).replace(/(.)\/+$/, "$1");
 	let existed = false;
 	try {
 		statSync(normalized);

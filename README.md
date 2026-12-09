@@ -617,12 +617,15 @@ tail -f ~/.cline/permission-audit.jsonl
 ```bash
 cd ~/cline-permission-guard
 
-# 1) 单测（228 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防演练 / 档位 / 档位覆盖率）
+# 1) 单测（364 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率）
 bun test
 bun test test/paths.test.ts          # 只看 path 相关
 bun test test/extract-paths.test.ts  # 只看各工具的路径抽取
 bun test test/script-scan.test.ts    # 只看脚本内容扫描
 bun test test/attack-drill.test.ts   # 只看 49 条攻防演练样本
+bun test test/attack-paths.test.ts   # 路径层攻防（软链+`..` / 大小写 / NFC / glob / 批量入参）
+bun test test/attack-shell.test.ts   # 命令层攻防（分隔符 / 包装器 / 重定向 / 内联代码 / 参数顺序）
+bun test test/attack-scan.test.ts    # 内容扫描攻防（动态取属性 / 方括号 / Deno / import 闭包 / 路径拼接）
 
 # 2) 打印插件在每个样例工具调用上的返回值（不需要模型，不需要联网）
 bun scripts/smoke.ts
@@ -677,6 +680,9 @@ cline-permission-guard/
     ├── paths.test.ts                # 路径展开/规范化/软链/NFC/glob（23 例）
     ├── extract-paths.test.ts        # 各工具的路径抽取 + 端到端（18 例）
     ├── script-scan.test.ts          # 脚本内容扫描 / uninspectable（14 例）
+    ├── attack-paths.test.ts         # 路径层攻防：软链+`..` / 大小写 / NFC / glob / 批量入参（40 例）
+    ├── attack-shell.test.ts         # 命令层攻防：分隔符 / 包装器 / 重定向 / 内联代码（25 例）
+    ├── attack-scan.test.ts          # 内容扫描攻防：动态取属性 / import 闭包 / 路径拼接（71 例）
     ├── readonly-path.test.ts        # 单文件只读策略（6 例）
     ├── engine.test.ts               # shell 词法/语义
     ├── decide.test.ts               # 判定与合并

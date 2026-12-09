@@ -404,7 +404,6 @@ const PYTHON_APIS: ApiRule[] = [
 	rule("python", "read", "hashlib/md5/sha", "\\b(?:hashlib|md5|sha1|sha256)\\."),
 	rule("python", "read", "mmap", "\\bmmap\\.mmap\\s*\\("),
 	rule("python", "read", "fileinput.input", "\\bfileinput\\.input\\b"),
-	rule("python", "read", "pickle.load", "\\bpickle\\.load\\s*\\("),
 	// write
 	rule("python", "write", "open(...,'w'/'a'/'x')", "\\bopen\\s*\\([^)]*[\"'][wax]"),
 	rule("python", "write", "io.open(...,'w'/'a'/'x')", "\\bio\\.open\\s*\\([^)]*[\"'][wax]"),
@@ -423,7 +422,8 @@ const PYTHON_APIS: ApiRule[] = [
 	rule("python", "write", "tempfile.mkstemp/mkdtemp/NamedTemporary", "\\btempfile\\.(?:mkstemp|mkdtemp|NamedTemporary\\w*|TemporaryDirectory)\\b"),
 	rule("python", "write", "logging.FileHandler", "\\blogging\\.FileHandler\\b"),
 	// delete
-	rule("python", "delete", "os.remove/unlink/rmdir/removedirs", "\\bos\\.(?:remove|unlink|rmdir|removedirs)\\b"),
+	rule("python", "delete", "os/posix.remove/unlink/rmdir", "\\b(?:os|posix)\\.(?:remove|unlink|rmdir|removedirs)\\b"),
+	rule("python", "delete", "from os import remove（别名）", "from\\s+os\\s+import\\s+[^\\n]*\\b(?:remove|unlink|rmdir|removedirs|rename|replace|truncate)\\b"),
 	rule("python", "delete", "shutil.rmtree/move", "\\bshutil\\.(?:rmtree|move)\\b"),
 	rule("python", "delete", "Path.unlink/rmdir", "\\.(?:unlink|rmdir)\\s*\\("),
 	rule("python", "delete", "os.truncate/ftruncate/replace/rename", "\\bos\\.(?:truncate|ftruncate|replace|rename)\\b"),
@@ -450,6 +450,18 @@ const NODE_APIS: ApiRule[] = [
 	rule("node", "delete", "fs.unlink/rm/rmdir", "\\b(?:unlink|rm|rmdir)(?:Sync)?\\s*\\("),
 	rule("node", "delete", "fs.truncate/rename", "\\b(?:truncate|rename)(?:Sync)?\\s*\\("),
 	rule("node", "delete", "fs.promises.unlink/rm", "\\bfs\\.promises\\.(?:unlink|rm|rmdir|truncate|rename)\\b"),
+	// 方括号取值：`fs["unlinkSync"](p)` / `fs.promises["rm"](p)` —— 属性名不再出现在 `.` 后面。
+	rule("node", "delete", "fs[\"unlinkSync\"] 等方括号取值", "\\[\\s*[\"'](?:unlink|rm|rmdir|truncate|rename)(?:Sync)?[\"']\\s*\\]"),
+	rule("node", "write", "fs[\"writeFileSync\"] 等方括号取值", "\\[\\s*[\"'](?:writeFile|appendFile|open|createWriteStream|mkdir|copyFile|chmod|chown|utimes|symlink|link)(?:Sync)?[\"']\\s*\\]"),
+	// 别名导入：`import { unlinkSync as u }` / `const { rmSync: x } = fs` —— 名字还在，只是没有 `(`。
+	rule("node", "delete", "别名导入 unlinkSync/rmSync/rmdirSync", "\\b(?:unlinkSync|rmSync|rmdirSync)\\b"),
+	rule("node", "write", "别名导入 writeFileSync/appendFileSync", "\\b(?:writeFileSync|appendFileSync|openSync)\\b"),
+	// `fs.openSync(p, "w")`：只有带写/追加旗标才算写，`"r"` 仍是读。
+	rule("node", "write", "fs.openSync(…,\"w\"/\"a\")", "\\bopenSync\\s*\\([^)]*[\"'][wa]"),
+	// Deno 运行时（.ts 会按 node 语言扫）
+	rule("node", "delete", "Deno.remove/rename/truncate", "\\bDeno\\.(?:remove|removeSync|rename|renameSync|truncate|truncateSync)\\b"),
+	rule("node", "write", "Deno.writeTextFile/writeFile/create", "\\bDeno\\.(?:writeTextFile|writeTextFileSync|writeFile|writeFileSync|create|createSync|mkdir|mkdirSync)\\b"),
+	rule("node", "read", "Deno.readTextFile/readFile", "\\bDeno\\.(?:readTextFile|readTextFileSync|readFile|readFileSync)\\b"),
 ];
 
 
@@ -517,7 +529,10 @@ const OPAQUE_APIS: ApiRule[] = [
 	rule("python", "opaque", "__import__/getattr/globals/locals", "\\b(?:__import__|getattr|globals\\s*\\(|locals\\s*\\()"),
 	rule("python", "opaque", "importlib.import_module/reload", "\\bimportlib\\.(?:import_module|reload)\\b"),
 	rule("python", "opaque", "subprocess/os.system/popen", "\\b(?:subprocess|os\\.system|os\\.popen)\\b"),
-	rule("python", "opaque", "ctypes/marshal/pickle.loads", "\\b(?:ctypes|marshal|pickle\\.loads)\\b"),
+	rule("python", "opaque", "os.exec*/os.spawn*/fork", "\\b(?:os|posix)\\.(?:exec\\w*|spawn\\w*|fork|forkpty|posix_spawn\\w*)\\b"),
+	rule("python", "opaque", "ctypes/marshal/pickle.load(s)", "\\b(?:ctypes|marshal|pickle\\.loads?)\\b"),
+	rule("python", "opaque", "operator.attrgetter / object.__getattribute__", "\\b(?:operator\\.)?(?:attrgetter|__getattribute__)\\b|__builtins__"),
+	rule("python", "opaque", "动态取属性 os[\"remove\"] / vars()/__dict__", "\\[\\s*[\"'](?:remove|unlink|rmdir|removedirs|rename|replace|truncate|system|popen|exec|eval|open)[\"']\\s*\\]"),
 	rule("python", "opaque", "base64/fromhex/unhexlify/codecs.decode", "\\b(?:base64|b64decode|fromhex|unhexlify|codecs\\.decode)\\b"),
 	rule("python", "opaque", "chr()/bytes()/bytearray()", "\\b(?:chr|bytes|bytearray)\\s*\\("),
 	rule("python", "opaque", "环境变量/argv/stdin", "\\b(?:os\\.environ|os\\.getenv|sys\\.argv|sys\\.stdin|input\\s*\\()"),
@@ -525,6 +540,7 @@ const OPAQUE_APIS: ApiRule[] = [
 	rule("python", "opaque", "网络外发（requests/urllib/socket/http）", "\\b(?:requests|urllib|urlopen|http\\.client|socket|httpx|aiohttp)\\b"),
 	rule("node", "opaque", "eval / new Function", "\\b(?:eval\\s*\\(|new\\s+Function)"),
 	rule("node", "opaque", "child_process/execSync/spawnSync/execFile", "\\b(?:child_process|execSync|spawnSync|execFile)\\b"),
+	rule("node", "opaque", "vm.runInNewContext/runInContext/compileFunction", "\\b(?:runInNewContext|runInThisContext|runInContext|compileFunction)\\b|require\\(\\s*[\"'](?:node:)?vm[\"']\\s*\\)|from\\s+[\"'](?:node:)?vm[\"']"),
 	rule("node", "opaque", "Buffer.from/String.fromCharCode", "\\b(?:Buffer\\.from|String\\.fromCharCode)\\b"),
 	rule("node", "opaque", "process.env/argv/stdin", "\\b(?:process\\.env|process\\.argv|process\\.stdin)\\b"),
 	rule("node", "opaque", "网络外发（fetch/XMLHttpRequest/http）", "\\b(?:fetch\\s*\\(|XMLHttpRequest|https?\\.request|node-fetch|axios)\\b"),

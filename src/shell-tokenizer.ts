@@ -130,6 +130,8 @@ const INTERPRETERS = new Set([
 	"python",
 	"python3",
 	"node",
+	"bun",
+	"deno",
 	"bunx",
 	"ruby",
 	"perl",
@@ -148,9 +150,11 @@ const WRAPPERS = new Set([
 	"command",
 	"builtin",
 	"nice",
+	"timeout",
 	"env",
 	"stdbuf",
 	"arch",
+	"!",
 ]);
 
 export const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
@@ -168,6 +172,13 @@ function readDollar(
 	word: ShellWord,
 ): number {
 	const next = src[index + 1];
+	// `$1` / `$@` / `$*` / `$?` / `$$`: positional/special parameters cannot be
+	// resolved statically — mark the word dynamic so callers fail closed.
+	if (next && /[0-9@*#?$!-]/.test(next)) {
+		word.value += `$${next}`;
+		word.dynamic = true;
+		return index + 2;
+	}
 	if (next === "(") {
 		let depth = 0;
 		let i = index + 1;

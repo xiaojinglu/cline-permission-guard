@@ -134,6 +134,70 @@ function matchesTool(rule: Rule, toolName: string, ci: boolean): boolean {
 	);
 }
 
+/** 常见长选项 → 短选项（只用于"选项顺序无关"的宽松匹配）。 */
+const FLAG_ALIASES: Record<string, string> = {
+	"--recursive": "-r",
+	"--force": "-f",
+	"--interactive": "-i",
+	"--verbose": "-v",
+	"--all": "-a",
+	"--quiet": "-q",
+	"--dir": "-d",
+};
+
+/** `-fr` → `-f`,`-r`；`--force` → `-f`；其它原样。 */
+function expandFlagToken(token: string): string[] {
+	if (token.startsWith("--")) {
+		const name = token.split("=")[0] ?? token;
+		return [FLAG_ALIASES[name] ?? name];
+	}
+	if (/^-[A-Za-z]{2,}$/.test(token)) {
+		return token
+			.slice(1)
+			.split("")
+			.sort()
+			.map((ch) => `-${ch}`);
+	}
+	return [token];
+}
+
+/**
+ * Drop `git` global options that sit before the subcommand:
+ * `git -C <dir> push` / `git -c k=v push` / `git --no-pager push`.
+ */
+function stripGitGlobalOptions(tail: string[]): string[] {
+	if (basename(tail[0] ?? "") !== "git") {
+		return tail;
+	}
+	const withValue = new Set([
+		"-C",
+		"-c",
+		"--git-dir",
+		"--work-tree",
+		"--namespace",
+		"--exec-path",
+	]);
+	let index = 1;
+	while (index < tail.length) {
+		const token = tail[index] ?? "";
+		if (withValue.has(token)) {
+			index += 2;
+			continue;
+		}
+		if (
+			/^(?:--git-dir=|--work-tree=|--namespace=|--exec-path=|-C.+)/.test(token) ||
+			token === "--no-pager" ||
+			token === "--paginate" ||
+			token === "-P"
+		) {
+			index += 1;
+			continue;
+		}
+		break;
+	}
+	return [tail[0] ?? "git", ...tail.slice(index)];
+}
+
 export function matchesCommand(
 	pattern: string,
 	subject: Extract<Subject, { kind: "command" }>,
@@ -159,8 +223,12 @@ export function matchesCommand(
 	const programIndex = subject.argv.findIndex(
 		(entry) => basename(entry) === subject.program,
 	);
-	const tail =
+	const rawTail =
 		programIndex >= 0 ? subject.argv.slice(programIndex) : subject.argv;
+	// `git -C <dir> push` / `git -c k=v push` / `git --no-pager push`: the global
+	// options sit between the program and the subcommand, so a rule written as
+	// "git push" would never match the real command.
+	const tail = stripGitGlobalOptions(rawTail);
 
 	if (parts.length === 1) {
 		const single = parts[0] ?? "";
@@ -196,6 +264,23 @@ export function matchesCommand(
 			}
 		}
 		if (matched) {
+			return true;
+		}
+	}
+
+	// Option order / spelling: `rm -fr` vs `rm -rf`, `rm --recursive --force` vs
+	// `rm -rf`, `chmod -R 777` vs `chmod 777`. Only *option-like* tokens (and
+	// numeric modes) are compared order-insensitively, so subcommand patterns
+	// like "git push" keep their exact-prefix semantics.
+	if (
+		parts.length > 1 &&
+		parts.slice(1).every((part) => part.startsWith("-") || /^\d+$/.test(part))
+	) {
+		const available = new Set(tail.slice(1).flatMap(expandFlagToken));
+		const hit = parts
+			.slice(1)
+			.every((part) => expandFlagToken(part).every((flag) => available.has(flag)));
+		if (hit) {
 			return true;
 		}
 	}

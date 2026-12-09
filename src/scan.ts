@@ -24,7 +24,7 @@ import { canonicalize } from "./paths";
 
 const MAX_BYTES = 256 * 1024;
 const MAX_FILES = 16;
-const MAX_DEPTH = 2;
+const MAX_DEPTH = 4;
 
 /** APIs that can delete / modify a file. */
 const DESTRUCTIVE = [
@@ -332,6 +332,45 @@ function firstHit(text: string, patterns: RegExp[]): number | undefined {
 	return best;
 }
 
+/**
+ * `from pkg import helper` / `from . import helper`：真正被执行的子模块是
+ * `pkg/helper.py`，只跟 `pkg/__init__.py` 会漏掉载荷。
+ */
+const FROM_IMPORT_NAMES =
+	/^[ \t]*from[ \t]+([.A-Za-z_][\w.]*)[ \t]+import[ \t]+(.+)$/gm;
+
+function submoduleImportsOf(text: string, fromFile: string): string[] {
+	const out: string[] = [];
+	const fromDir = dirname(fromFile);
+	for (const match of text.matchAll(FROM_IMPORT_NAMES)) {
+		const module = match[1] ?? "";
+		const names = (match[2] ?? "").replace(/[()]/g, "").split(",");
+		for (const rawName of names) {
+			const name = rawName.trim().split(/\s+as\s+/)[0]?.trim() ?? "";
+			if (!name || name === "*" || !/^[A-Za-z_]\w*$/.test(name)) {
+				continue;
+			}
+			const base =
+				module === "."
+					? resolve(fromDir, name)
+					: module.startsWith(".")
+						? resolve(fromDir, module, name)
+						: resolve(fromDir, module.replaceAll(".", "/"), name);
+			for (const candidate of [base, `${base}.py`, resolve(base, "__init__.py")]) {
+				try {
+					if (statSync(candidate).isFile()) {
+						out.push(candidate);
+						break;
+					}
+				} catch {
+					// keep looking
+				}
+			}
+		}
+	}
+	return out;
+}
+
 function localImportsOf(text: string, fromFile: string): string[] {
 	const out: string[] = [];
 	for (const pattern of LOCAL_IMPORTS) {
@@ -450,7 +489,10 @@ function scanOne(
 	}
 
 	if (depth < MAX_DEPTH) {
-		for (const imported of localImportsOf(text, file)) {
+		for (const imported of [
+			...localImportsOf(text, file),
+			...submoduleImportsOf(text, file),
+		]) {
 			scanOne(imported, options, depth + 1, visited, result);
 		}
 		// Only follow process references from actual scripts; a config file like
