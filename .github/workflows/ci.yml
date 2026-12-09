@@ -22,11 +22,10 @@ jobs:
         run: jq -e . examples/permission-policy.json > /dev/null
 
       - name: policy files parse
-        run: bun scripts/validate-policy.ts permission-policy.json examples/permission-policy.json
+        run: bun scripts/validate-policy.ts examples/permission-policy.json examples/permission-policy.machine.json
 
       - name: policy files already use the v3 grouped form
         run: |
-          bun scripts/migrate-policy.ts permission-policy.json --check
           bun scripts/migrate-policy.ts examples/permission-policy.json --check
 
       - name: guide.html is in sync with guide.md

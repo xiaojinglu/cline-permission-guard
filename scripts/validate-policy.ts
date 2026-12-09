@@ -1,6 +1,6 @@
 /**
  * 校验策略文件能被引擎解析（CI 用）：
- *   bun scripts/validate-policy.ts permission-policy.json examples/permission-policy.json
+ *   bun scripts/validate-policy.ts examples/permission-policy.json examples/permission-policy.machine.json
  */
 import { resolve } from "node:path";
 import { loadPolicySync } from "../src/config";
@@ -8,7 +8,7 @@ import { loadPolicySync } from "../src/config";
 const files =
 	process.argv.slice(2).length > 0
 		? process.argv.slice(2)
-		: ["permission-policy.json"];
+		: ["examples/permission-policy.json"];
 const env = process.env as Record<string, string | undefined>;
 const home = env.HOME ?? "/tmp";
 let failed = false;

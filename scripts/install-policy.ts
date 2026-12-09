@@ -1,7 +1,8 @@
 /**
  * 把策略装到 live 位置，**并在写入前确认运行中的插件认识这份策略的语法**。
  *
- *   bun scripts/install-policy.ts                       # 用仓库里的 permission-policy.json
+ *   bun scripts/install-policy.ts                       # 用 examples/permission-policy.json（推荐模板）
+ *   bun scripts/install-policy.ts examples/permission-policy.machine.json  # 用「本机布局」实配示例
  *   bun scripts/install-policy.ts /path/to/policy.json  # 指定来源
  *   bun scripts/install-policy.ts --force               # 跳过 schema 检查（不建议）
  *   bun scripts/install-policy.ts --dry-run             # 只检查，不写
@@ -27,7 +28,7 @@ const args = process.argv.slice(2);
 const force = args.includes("--force");
 const dryRun = args.includes("--dry-run");
 const source = resolve(
-	args.find((arg) => !arg.startsWith("-")) ?? "permission-policy.json",
+	args.find((arg) => !arg.startsWith("-")) ?? "examples/permission-policy.json",
 );
 
 if (!existsSync(source)) {
