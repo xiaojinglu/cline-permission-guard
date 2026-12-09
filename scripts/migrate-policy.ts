@@ -152,8 +152,9 @@ export function migrateToLevels(document: Json): {
 
 		let level: string | undefined;
 		if (hasAsk) {
-			changes.push(`${label}: 含 ask → 保持内联（custom）`);
-			return group;
+			changes.push(`${label}: 含 ask → level: "custom"（保持内联规则）`);
+			group.level = "custom";
+			return orderedGroup(group);
 		} else if (allDeny && catchAllDeny) {
 			level = "no_read";
 		} else if (allAllow && catchAllAllow) {
@@ -165,9 +166,10 @@ export function migrateToLevels(document: Json): {
 		}
 		if (!level) {
 			changes.push(
-				`${label}: 语义不是四档之一（既非"全覆盖的拒绝/允许"，又非"白名单+兜底"）→ 保持内联`,
+				`${label}: 语义不是四档之一（既非"全覆盖的拒绝/允许"，又非"白名单+兜底"）→ level: "custom"（保持内联）`,
 			);
-			return group;
+			group.level = "custom";
+			return orderedGroup(group);
 		}
 		delete group.shell_commands;
 		delete group.cline_tools;
@@ -182,7 +184,7 @@ export function migrateToLevels(document: Json): {
 
 function orderedGroup(group: Json): Json {
 	const out: Json = {};
-	for (const key of ["id", "path", "description"]) {
+	for (const key of ["id", "path", "description", "level"]) {
 		if (group[key] !== undefined) out[key] = group[key];
 	}
 	for (const key of ["shell_commands", "cline_tools"]) {

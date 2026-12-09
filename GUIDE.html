@@ -73,7 +73,7 @@ cline plugin install ~/cline-permission-guard
 
 # ② 写策略（全局，CLI 与 Desktop 都读这一份）
 cp ~/cline-permission-guard/examples/permission-policy.json ~/.cline/permission-policy.json
-#   ↑ 这份是 v4 档位版（推荐）。插件版本较旧、不认识 levels 时改用 examples/permission-policy.v3.json
+#   ↑ v4 档位版（推荐）：path 只写档位名，命令/工具/API 清单集中在 levels 里
 
 # ③ 重启 Cline Desktop（插件代码只在启动时加载；策略改动是热生效的）</code></pre>
 <p>日常三个命令：</p>
@@ -156,10 +156,10 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 <p><strong>工具维度（<code>cline_tools</code>）覆盖哪些工具</strong></p>
 <div class="table-wrap"><table><thead><tr><th>类别</th><th>工具名</th><th>说明</th></tr></thead><tbody><tr><td>读</td><td><code>read_files</code>、<code>list_files</code>、<code>search_files</code>、<code>list_code_definition_names</code></td><td>只读类，<code>read_only</code> 起就放行</td></tr><tr><td>写</td><td><code>editor</code>、<code>apply_patch</code>、<code>write_to_file</code>、<code>replace_in_file</code>、<code>insert_content</code></td><td>旧版/VS Code 的命名也收了，换宿主不会误拒</td></tr><tr><td><strong>通道</strong></td><td><code>run_commands</code> / <code>execute_command</code></td><td><strong>故意不写进 <code>cline_tools</code></strong>：命令由 <code>shell_commands</code> 维度管；<code>cline_tools</code> 生成的规则只作用于「文件主体」，而 <code>run_commands</code> 不产生文件主体 → 写进去是 no-op，还容易被误读成&quot;任意命令可碰&quot;。delete 档想&quot;脚本也能删&quot;是 <code>apis.allowKinds</code> 的事（已含 read+write+delete）</td></tr><tr><td>无关</td><td><code>web_fetch</code>、<code>mcp_*</code></td><td>不带文件路径 / 入参靠猜 → 档位管不到（落 <code>defaults</code>，要放行走 <code>custom</code>）</td></tr></tbody></table></div>
 <p>覆盖率测试里有「工具语料」一组（14 个工具名）专门盯这件事，包括<strong>断言 <code>run_commands</code> / <code>execute_command</code> / <code>web_fetch</code> / <code>mcp_*</code> 不出现在任何档位里</strong>。</p>
-<p>完整示例：<code>examples/permission-policy.json</code>（v4，逐键注释）；旧写法参考：<code>examples/permission-policy.v3.json</code>。 迁移：<code>bun scripts/migrate-policy.ts &lt;file&gt; --levels</code>（猜不准的组会保持 v3 写法并报告，绝不乱动）。</p>
-<blockquote><p>下面 4.1 起是 <strong>v3 写法</strong>（per-path 的 allow/ask/deny 拼盘），<strong>仍然完全支持</strong>；</p><p>需要 ask、或者要表达&quot;只禁几样&quot;这种非档位语义时继续用它。</p></blockquote>
+<p>完整示例：<code>examples/permission-policy.json</code>（v4，逐键注释）。 迁移：<code>bun scripts/migrate-policy.ts &lt;file&gt; --levels</code>（猜不准的组会保持 v3 写法并报告，绝不乱动）。</p>
+<blockquote><p>下面 4.1 起是<strong>内联写法</strong>（per-path 的 allow/ask/deny 拼盘）：只在 <code>level: &quot;custom&quot;</code> 的组里用，</p><p>因为四档不允许 ask，也只有 custom 能表达&quot;只禁几样&quot;这种非档位语义。</p></blockquote>
 <hr>
-<p><strong>v3 写法（仍支持）</strong></p>
+<p><strong>custom 组的内联写法（v3 语法仍兼容，但只在 custom 组里用）</strong></p>
 <p><strong>path 在前，然后两个维度各自管自己的权限；数组顺序就是优先级</strong>（从上往下第一个命中的生效）。</p>
 <pre><code class="language-jsonc">{
   &quot;id&quot;: &quot;test-key&quot;,                          // 可选，会出现在报错和审计里
@@ -332,7 +332,6 @@ diff -r ~/cline-permission-guard/src \
 ├── README.md                ← 设计文档（含源码引用、取舍分析）
 ├── package.json             ← cline.plugins 清单（capabilities: [&quot;hooks&quot;]）
 ├── examples/permission-policy.json   # v4 档位版示例（推荐，逐键注释）
-├── examples/permission-policy.v3.json # v3 写法参考（仍支持，逐键注释）
 ├── scripts/
 │   ├── check.ts             # 自检（环境/插件发现/策略/样例判定）
 │   ├── verify-policy.ts     # 用真实策略跑固定场景

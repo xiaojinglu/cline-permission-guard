@@ -33,7 +33,7 @@ cline plugin install ~/cline-permission-guard
 
 # ② 写策略（全局，CLI 与 Desktop 都读这一份）
 cp ~/cline-permission-guard/examples/permission-policy.json ~/.cline/permission-policy.json
-#   ↑ 这份是 v4 档位版（推荐）。插件版本较旧、不认识 levels 时改用 examples/permission-policy.v3.json
+#   ↑ v4 档位版（推荐）：path 只写档位名，命令/工具/API 清单集中在 levels 里
 
 # ③ 重启 Cline Desktop（插件代码只在启动时加载；策略改动是热生效的）
 ```
@@ -248,15 +248,15 @@ needle/destructive 判，而是按该档位允许的 API 类别判：
 
 覆盖率测试里有「工具语料」一组（14 个工具名）专门盯这件事，包括**断言 `run_commands` / `execute_command` / `web_fetch` / `mcp_*` 不出现在任何档位里**。
 
-完整示例：`examples/permission-policy.json`（v4，逐键注释）；旧写法参考：`examples/permission-policy.v3.json`。
+完整示例：`examples/permission-policy.json`（v4，逐键注释）。
 迁移：`bun scripts/migrate-policy.ts <file> --levels`（猜不准的组会保持 v3 写法并报告，绝不乱动）。
 
-> 下面 4.1 起是 **v3 写法**（per-path 的 allow/ask/deny 拼盘），**仍然完全支持**；
-> 需要 ask、或者要表达"只禁几样"这种非档位语义时继续用它。
+> 下面 4.1 起是**内联写法**（per-path 的 allow/ask/deny 拼盘）：只在 `level: "custom"` 的组里用，
+> 因为四档不允许 ask，也只有 custom 能表达"只禁几样"这种非档位语义。
 
 ---
 
-**v3 写法（仍支持）**
+**custom 组的内联写法（v3 语法仍兼容，但只在 custom 组里用）**
 
 **path 在前，然后两个维度各自管自己的权限；数组顺序就是优先级**（从上往下第一个命中的生效）。
 
@@ -711,7 +711,6 @@ cline-permission-guard/
 ├── README.md                ← 设计文档（含源码引用、取舍分析）
 ├── package.json             ← cline.plugins 清单（capabilities: ["hooks"]）
 ├── examples/permission-policy.json   # v4 档位版示例（推荐，逐键注释）
-├── examples/permission-policy.v3.json # v3 写法参考（仍支持，逐键注释）
 ├── scripts/
 │   ├── check.ts             # 自检（环境/插件发现/策略/样例判定）
 │   ├── verify-policy.ts     # 用真实策略跑固定场景
