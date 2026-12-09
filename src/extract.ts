@@ -146,19 +146,25 @@ function commandCandidates(
 			continue;
 		}
 		const value = word.value;
-		if (value.length === 0 || (/\s/.test(value) && !looksLikePath(value))) {
-			// Quoted prose (commit messages, grep patterns) is not a path, but a
-			// quoted absolute path with spaces in it still is.
-			continue;
-		}
-		// `TARGET=/Users/me/.ssh/key python evil.py`: the protected path hides in
-		// an environment assignment, not in a positional argument.
+		// `TARGET=/Users/me/.ssh/key python evil.py`：受保护路径藏在环境变量赋值里。
+		// 这一步要在"跳过包装器"之前，否则 `VAR=…` 会被一起跳过。
 		const assignment = /^[A-Za-z_][A-Za-z0-9_]*=(.+)$/.exec(value);
 		if (assignment) {
 			const assigned = assignment[1] ?? "";
 			if (looksLikePath(assigned)) {
 				candidates.push({ raw: assigned, origin: "env-assignment" });
 			}
+			continue;
+		}
+		// 程序位之前的词是包装器（`sudo` / `doas` / `env` / `nohup` / `nice -n 5` …），
+		// 它们是程序名或包装器参数，**不是被操作的路径** —— 否则 `sudo rm -rf /tmp/x`
+		// 里的 `sudo` 会被当成 `<cwd>/sudo`，把命令错误地拉进 cwd 所在的路径组。
+		if (programIndex > 0 && index < programIndex) {
+			continue;
+		}
+		if (value.length === 0 || (/\s/.test(value) && !looksLikePath(value))) {
+			// Quoted prose (commit messages, grep patterns) is not a path, but a
+			// quoted absolute path with spaces in it still is.
 			continue;
 		}
 		if (value.startsWith("-")) {
