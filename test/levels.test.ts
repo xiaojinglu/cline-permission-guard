@@ -462,3 +462,50 @@ describe("重定向写入按档位判定", () => {
 	});
 });
 
+
+/** 工具命名兼容：新版（read_files/editor/apply_patch）与旧版（write_to_file/…）都要认。 */
+describe("工具命名兼容", () => {
+	test("read_only：读类工具（含旧名 search_files/list_files）放行，写类工具拒", () => {
+		const paths = [{ id: "t", path: TARGET, level: "read_only" }];
+		for (const tool of ["read_files", "search_files", "list_files"]) {
+			expect(decide(paths, tool, { path: TARGET }).decision).toBe("allow");
+		}
+		const patch = [
+			"*** Begin Patch",
+			`*** Update File: ${TARGET}`,
+			"@@",
+			"-a",
+			"+b",
+			"*** End Patch",
+		].join("\n");
+		const inputs: Record<string, unknown> = {
+			editor: { path: TARGET, new_text: "x" },
+			apply_patch: { input: patch },
+			write_to_file: { path: TARGET, content: "x" },
+			replace_in_file: { path: TARGET, old_text: "a", new_text: "b" },
+		};
+		for (const [tool, input] of Object.entries(inputs)) {
+			expect(decide(paths, tool, input).decision).toBe("deny");
+		}
+	});
+
+	test("write_no_delete：旧名写工具也放行", () => {
+		const paths = [{ id: "t", path: TARGET, level: "write_no_delete" }];
+		for (const tool of ["write_to_file", "replace_in_file", "insert_content"]) {
+			expect(decide(paths, tool, { path: TARGET, content: "x" }).decision).toBe(
+				"allow",
+			);
+		}
+	});
+
+	test("run_commands 不在 cline_tools 里，但 shell 维度照样管它", () => {
+		const paths = [{ id: "t", path: TARGET, level: "read_only" }];
+		// 命令维度：cat 放行
+		expect(decide(paths, "run_commands", `cat ${TARGET}`).decision).toBe("allow");
+		// 命令维度：rm 拒（不是靠 cline_tools，而是 shell_commands 兜底）
+		const denied = decide(paths, "run_commands", `rm -f ${TARGET}`);
+		expect(denied.decision).toBe("deny");
+		expect(denied.ruleId).toBe("t.shell[1]");
+	});
+});
+

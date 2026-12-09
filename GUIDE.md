@@ -237,6 +237,17 @@ needle/destructive 判，而是按该档位允许的 API 类别判：
 
 实测矩阵在 `test/levels.test.ts`（含「重定向写入按档位判定」一组）与覆盖率测试 `test/levels-coverage.test.ts`（见 §5.1）。
 
+**工具维度（`cline_tools`）覆盖哪些工具**
+
+| 类别 | 工具名 | 说明 |
+|---|---|---|
+| 读 | `read_files`、`list_files`、`search_files`、`list_code_definition_names` | 只读类，`read_only` 起就放行 |
+| 写 | `editor`、`apply_patch`、`write_to_file`、`replace_in_file`、`insert_content` | 旧版/VS Code 的命名也收了，换宿主不会误拒 |
+| **通道** | `run_commands` / `execute_command` | **故意不写进 `cline_tools`**：命令由 `shell_commands` 维度管；`cline_tools` 生成的规则只作用于「文件主体」，而 `run_commands` 不产生文件主体 → 写进去是 no-op，还容易被误读成"任意命令可碰"。delete 档想"脚本也能删"是 `apis.allowKinds` 的事（已含 read+write+delete） |
+| 无关 | `web_fetch`、`mcp_*` | 不带文件路径 / 入参靠猜 → 档位管不到（落 `defaults`，要放行走 `custom`） |
+
+覆盖率测试里有「工具语料」一组（14 个工具名）专门盯这件事，包括**断言 `run_commands` / `execute_command` / `web_fetch` / `mcp_*` 不出现在任何档位里**。
+
 完整示例：`examples/permission-policy.json`（v4，逐键注释）；旧写法参考：`examples/permission-policy.v3.json`。
 迁移：`bun scripts/migrate-policy.ts <file> --levels`（猜不准的组会保持 v3 写法并报告，绝不乱动）。
 
@@ -313,7 +324,7 @@ needle/destructive 判，而是按该档位允许的 API 类别判：
 
 ---
 
-## 5. 测试用例说明（11 个文件 / 共 218 例）
+## 5. 测试用例说明（11 个文件 / 共 225 例）
 
 ```bash
 bun test                                  # 全部
@@ -332,8 +343,8 @@ bun test test/paths.test.ts               # 只跑路径相关（注意：带文
 | `engine.test.ts` | 9 | shell 词法/语义 | 引号与转义、`cd` 追踪、重定向、`sh -c` 递归、`$(...)` 递归、整串被引号包住时重解析 |
 | `readonly-path.test.ts` | 6 | "单文件只读"配方 | 读放行 / 编辑拒 / 删除拒 / 重定向拒 / 同目录其它文件仍全禁 / `allow_auto_approve` 生效 |
 | `attack-drill.test.ts` | 52 | **攻防演练**（见 §6.1） | 49 条真实绕过手法（删除/外泄/变造/混淆/间接/内联）全部 deny + 3 条明确记录的边界 |
-| `levels.test.ts` | 28 | **v4 档位** | 四档语义（read_only/write_no_delete/delete/no_read 各一组）、I2 全覆盖、I3 unanalyzable 强制 deny、`apply_patch` 删除需要 delete 档、未知档位/混用/写 ask 的配置报错、档位可覆盖、v3 向后兼容、先命中先赢；**Phase 2**：只读脚本放行 / 写删脚本按档拒、opaque 任何档位都拒、`apis.allow` 额外放行、`write` 别名 |
-| `levels-coverage.test.ts` | 10 | **档位覆盖率**（见 §5.1） | 四档阶梯/合集/增量互斥、example 与内置档位同步、命令语料 111 条 100% 精确归类、API 语料 96 条（Python 36 / Shell 25 / Java 19 / Node 16）100% 命中且 kind 正确、良性语料 17 条 0 误报、未知语言不误报、`detectLangs` |
+| `levels.test.ts` | 31 | **v4 档位** | 四档语义（read_only/write_no_delete/delete/no_read 各一组）、I2 全覆盖、I3 unanalyzable 强制 deny、`apply_patch` 删除需要 delete 档、未知档位/混用/写 ask 的配置报错、档位可覆盖、v3 向后兼容、先命中先赢；**Phase 2**：只读脚本放行 / 写删脚本按档拒、opaque 任何档位都拒、`apis.allow` 额外放行、`write` 别名 |
+| `levels-coverage.test.ts` | 14 | **档位覆盖率**（见 §5.1） | 四档阶梯/合集/增量互斥、example 与内置档位同步、命令语料 111 条 100% 精确归类、API 语料 96 条（Python 36 / Shell 25 / Java 19 / Node 16）100% 命中且 kind 正确、良性语料 17 条 0 误报、未知语言不误报、`detectLangs`、工具语料 14 个工具名（读/写精确覆盖，通道与无关工具不得入档） |
 
 **这些用例不是摆设**，它们抓出过 10 个真实问题（已修）：
 
@@ -364,6 +375,7 @@ bun test test/levels-coverage.test.ts   # 会打印覆盖率数字
 | 命令语料 | 111 条（read 48 / write 34 / delete 17 / 故意不进档 12） | 每条都被"最小允许档位"**精确**归类：既不漏（该允许却四档都不允许），也不越权（写命令被 read_only 放行） |
 | API 语料 | 96 条（Python 36 / Shell 25 / Java 19 / Node 16；read 25 / write 29 / delete 17 / opaque 25） | 词表（130 条规则）**100% 命中且 kind 正确** |
 | 良性语料 | 17 条（含 JS/Java 里的 `a > b`） | **0 误报**；未知语言时也不误报（歧义规则只在语言确定时才判） |
+| 工具语料 | 14 个工具名（读 4 / 写 5 / 通道 2 / 无关 3） | 读→`read_only`、写→`write_no_delete` 精确覆盖；**通道（`run_commands`）与无关工具（`web_fetch`/`mcp_*`）不得出现在任何档位里** |
 
 这套测试第一次跑就抓出 6 个真缺口，都已修：
 
@@ -720,7 +732,7 @@ cline-permission-guard/
 │   ├── shell.ts  shell-tokenizer.ts  # shell 词法与语义
 │   ├── audit.ts             # JSONL 审计
 │   └── types.ts
-└── test/                    # 11 个文件 / 218 例
+└── test/                    # 11 个文件 / 225 例
 ```
 
 

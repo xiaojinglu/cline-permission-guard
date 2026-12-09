@@ -230,8 +230,30 @@ const DELETE_EXTRA_SHELL = [
 	"/^docker\\s+(?:rm|rmi)\\b/",
 ];
 
-const READ_ONLY_TOOLS = ["read_files"];
-const WRITE_EXTRA_TOOLS = ["editor", "apply_patch"];
+/**
+ * 会碰到文件的 Cline 工具（新旧命名都收，换宿主/版本不至于误拒）：
+ *   新版：read_files / editor / apply_patch
+ *   旧版（VS Code 老内核、早期 SDK）：write_to_file / replace_in_file / search_files / list_files …
+ *
+ * 故意**不写**的：
+ *   run_commands / execute_command —— 它们是"通道"，命令由 shell_commands 维度管；
+ *     cline_tools 生成的规则只作用于文件主体，写进去是 no-op，反而容易被误读成"任意命令可碰"。
+ *   web_fetch —— 不带文件路径，档位管不到（落到 defaults）。
+ *   mcp_* —— 入参语义靠猜，默认不进档（要放行就写 custom）。
+ */
+const READ_ONLY_TOOLS = [
+	"read_files",
+	"list_files",
+	"search_files",
+	"list_code_definition_names",
+];
+const WRITE_EXTRA_TOOLS = [
+	"editor",
+	"apply_patch",
+	"write_to_file",
+	"replace_in_file",
+	"insert_content",
+];
 
 function union(...lists: readonly string[][]): string[] {
 	const out: string[] = [];

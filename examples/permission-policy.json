@@ -196,7 +196,10 @@
 			},
 			"cline_tools": {
 				"allow": [
-					"read_files"
+					"read_files",
+					"list_files",
+					"search_files",
+					"list_code_definition_names"
 				]
 			},
 			"apis": {
@@ -376,8 +379,14 @@
 			"cline_tools": {
 				"allow": [
 					"read_files",
+					"list_files",
+					"search_files",
+					"list_code_definition_names",
 					"editor",
-					"apply_patch"
+					"apply_patch",
+					"write_to_file",
+					"replace_in_file",
+					"insert_content"
 				]
 			},
 			"apis": {
@@ -577,8 +586,14 @@
 			"cline_tools": {
 				"allow": [
 					"read_files",
+					"list_files",
+					"search_files",
+					"list_code_definition_names",
 					"editor",
-					"apply_patch"
+					"apply_patch",
+					"write_to_file",
+					"replace_in_file",
+					"insert_content"
 				]
 			},
 			"apis": {

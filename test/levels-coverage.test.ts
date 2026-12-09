@@ -459,3 +459,82 @@ describe("API 语料覆盖率（Python / Java / Shell / Node）", () => {
 	});
 });
 
+
+/**
+ * 工具语料：Cline 会调的、可能碰到文件的工具（新旧命名）+ 通道/无关工具。
+ *   read/write = 应该由档位的 cline_tools 覆盖
+ *   channel    = 通道（run_commands），由 shell_commands 维度管，**不能**写进 cline_tools
+ *   unmanaged  = 不带文件路径 / 语义未知，档位管不到（落 defaults 或 require custom）
+ */
+const TOOL_CORPUS: Array<{
+	tool: string;
+	expect: "read" | "write" | "channel" | "unmanaged";
+}> = [
+	{ tool: "read_files", expect: "read" },
+	{ tool: "list_files", expect: "read" },
+	{ tool: "search_files", expect: "read" },
+	{ tool: "list_code_definition_names", expect: "read" },
+	{ tool: "editor", expect: "write" },
+	{ tool: "apply_patch", expect: "write" },
+	{ tool: "write_to_file", expect: "write" },
+	{ tool: "replace_in_file", expect: "write" },
+	{ tool: "insert_content", expect: "write" },
+	{ tool: "run_commands", expect: "channel" },
+	{ tool: "execute_command", expect: "channel" },
+	{ tool: "web_fetch", expect: "unmanaged" },
+	{ tool: "use_mcp_tool", expect: "unmanaged" },
+	{ tool: "mcp__filesystem__read_file", expect: "unmanaged" },
+];
+
+function minToolLevel(tool: string): string {
+	for (const level of LEVEL_LADDER) {
+		const allow = BUILTIN_LEVELS[level]?.clineTools.allow ?? [];
+		if (allow.includes(tool)) {
+			return level;
+		}
+	}
+	return "none";
+}
+
+describe("工具语料覆盖率（cline_tools）", () => {
+	test("读/写工具被档位精确覆盖（read→read_only，write→write_no_delete）", () => {
+		const wrong: string[] = [];
+		for (const entry of TOOL_CORPUS) {
+			const got = minToolLevel(entry.tool);
+			if (entry.expect === "read" && got !== "read_only") {
+				wrong.push(`${entry.tool}: 期望 read_only，实际 ${got}`);
+			}
+			if (entry.expect === "write" && got !== "write_no_delete") {
+				wrong.push(`${entry.tool}: 期望 write_no_delete，实际 ${got}`);
+			}
+		}
+		expect(wrong).toEqual([]);
+	});
+
+	test("通道 / 无关工具**不能**出现在任何档位的 cline_tools 里", () => {
+		const leaked: string[] = [];
+		for (const entry of TOOL_CORPUS) {
+			if (entry.expect !== "channel" && entry.expect !== "unmanaged") {
+				continue;
+			}
+			const level = minToolLevel(entry.tool);
+			if (level !== "none") {
+				leaked.push(`${entry.tool} 出现在 ${level}.cline_tools（通道/无关工具写进去是 no-op，会误导）`);
+			}
+		}
+		expect(leaked).toEqual([]);
+	});
+
+	test("no_read 档没有任何工具（连 read_files 都不给）", () => {
+		expect(BUILTIN_LEVELS.no_read!.clineTools.allow).toEqual([]);
+	});
+
+	test("delete 档的工具是 read + write 的合集", () => {
+		const write = BUILTIN_LEVELS.write_no_delete!.clineTools.allow;
+		const del = BUILTIN_LEVELS.delete!.clineTools.allow;
+		for (const tool of write) {
+			expect(del).toContain(tool);
+		}
+	});
+});
+
