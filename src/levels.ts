@@ -281,8 +281,9 @@ const DELETE_EXTRA_SHELL = [
  *   旧版（VS Code 老内核、早期 SDK）：write_to_file / replace_in_file / search_files / list_files …
  *
  * 故意**不写**的：
- *   run_commands / execute_command —— 它们是"通道"，命令由 shell_commands 维度管；
- *     cline_tools 生成的规则只作用于文件主体，写进去是 no-op，反而容易被误读成"任意命令可碰"。
+ *   run_commands / execute_command / start_background_command —— 它们是"通道"，
+ *     命令由 shell_commands 维度管；cline_tools 生成的规则只作用于文件主体，
+ *     写进去是 no-op，反而容易被误读成"任意命令可碰"。
  *   web_fetch —— 不带文件路径，档位管不到（落到 defaults）。
  *   mcp_* —— 入参语义靠猜，默认不进档（要放行就写 custom）。
  */
@@ -291,6 +292,8 @@ const READ_ONLY_TOOLS = [
 	"list_files",
 	"search_files",
 	"list_code_definition_names",
+	// background-terminal：只读插件自己的 job 目录（日志/状态）
+	"get_background_command",
 ];
 const WRITE_EXTRA_TOOLS = [
 	"editor",
@@ -298,6 +301,9 @@ const WRITE_EXTRA_TOOLS = [
 	"write_to_file",
 	"replace_in_file",
 	"insert_content",
+	// background-terminal：清理 job 元数据（只碰插件自己的目录；deleteLogs=true
+	// 还需要"可删"档位，见 src/guard.ts 的 background-delete-needs-delete-level）
+	"delete_background_command",
 ];
 
 function union(...lists: readonly string[][]): string[] {

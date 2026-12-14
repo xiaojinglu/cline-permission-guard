@@ -108,6 +108,14 @@
 			"level": "delete"
 		},
 		{
+			"id": "bg-jobs",
+			"path": [
+				"/Users/xiaojing/.cline/data/plugins/background-shell/jobs/**"
+			],
+			"description": "background-terminal 自己的 job 目录：允许清理元数据（deleteLogs=true 仍需 delete 档）",
+			"level": "write_no_delete"
+		},
+		{
 			"id": "machine-readonly",
 			"path": "*",
 			"description": "其它所有本机路径：只读（写/删/提权/未列白名单的命令一律拒）",

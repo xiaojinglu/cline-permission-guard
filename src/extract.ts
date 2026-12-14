@@ -93,6 +93,27 @@ const COUNT_ARG_PROGRAMS = new Set([
 ]);
 
 const COMMAND_INPUT_KEYS = ["command", "commands", "cmd", "script", "shell"];
+/**
+ * 官方插件 background-terminal：
+ *   start_background_command  = **通道**（和 run_commands 一样由 shell 维度管，
+ *                               不能被当成普通路径工具）；
+ *   get_/delete_background_command 只碰插件自己的 job 目录
+ *                               （`$CLINE_DATA_DIR/plugins/background-shell/jobs/<jobId>`）。
+ */
+const BACKGROUND_START_TOOLS = new Set(["start_background_command"]);
+const BACKGROUND_JOB_READ_TOOLS = new Set(["get_background_command"]);
+const BACKGROUND_JOB_DELETE_TOOLS = new Set(["delete_background_command"]);
+
+/** 插件实际存 job 的目录（`CLINE_DATA_DIR || ~/.cline/data`，注意不是 CLINE_DIR）。 */
+function backgroundJobsRoot(
+	env: Record<string, string | undefined>,
+): string | undefined {
+	const dataDir =
+		env.CLINE_DATA_DIR?.trim() ||
+		(env.HOME ? join(env.HOME, ".cline", "data") : undefined);
+	return dataDir ? join(dataDir, "plugins", "background-shell", "jobs") : undefined;
+}
+
 const PATH_INPUT_KEYS = [
 	"path",
 	"paths",
@@ -516,6 +537,9 @@ export function extractSubjects(options: ExtractOptions): Extraction {
 	const inlineCode: string[] = [];
 	const deepCommands: string[] = [];
 	const toolName = options.toolName;
+	// 个别宿主会给插件工具加前缀（`background-terminal.start_…` / `…/…`）：
+	// 判定专用分支用末段名字匹配，规则匹配仍用完整 toolName。
+	const toolKey = toolName.split(/[.:/]/).pop() ?? toolName;
 
 	const addCommand = (command: SimpleCommand): void => {
 		subjects.push(toCommandSubject(command, options, opaque));
@@ -695,6 +719,59 @@ export function extractSubjects(options: ExtractOptions): Extraction {
 				opaque,
 			),
 		);
+	} else if (BACKGROUND_START_TOOLS.has(toolKey)) {
+		// 后台终端 = 通道：命令必须完整走 shell 维度（分隔符 / 包装器 / 重定向 /
+		// 脚本扫描都和 run_commands 一致）。两个容易漏的点：
+		//   1) 插件是 `spawn(shell, ["-lc", command], { cwd })` —— 相对路径要按
+		//      入参 `cwd` 解析，否则 policy 判的是另一个目录（经典 cwd 绕过）。
+		//   2) `shell` 可以是任意可执行文件，等于绕过命令维度直接执行代码。
+		const record = asRecord(options.input);
+		const command = typeof record?.command === "string" ? record.command : "";
+		const rawCwd = typeof record?.cwd === "string" ? record.cwd.trim() : "";
+		const commandCwd = rawCwd
+			? canonicalize(rawCwd, { cwd: options.cwd, env: options.env }).absolute ||
+				options.cwd
+			: options.cwd;
+		const shell = typeof record?.shell === "string" ? record.shell.trim() : "";
+		if (shell && !SHELL_PROGRAMS.has(basename(shell))) {
+			opaque.push(`background-terminal 自定义 shell（无法静态分析）: ${shell}`);
+		}
+		if (command.trim().length > 0) {
+			const parsed = parseShell(command, {
+				cwd: commandCwd,
+				env: options.env,
+			});
+			opaque.push(...parsed.opaque);
+			noteShellExtras(parsed, command);
+			for (const command2 of parsed.commands) {
+				addCommand(command2);
+			}
+		}
+	} else if (
+		BACKGROUND_JOB_READ_TOOLS.has(toolKey) ||
+		BACKGROUND_JOB_DELETE_TOOLS.has(toolKey)
+	) {
+		// 只碰插件自己的 job 目录：把 `jobId` 还原成真实路径再交给策略判。
+		// 顺带处理 `jobId: "../../.ssh"` 这类穿越（canonicalize 会解掉 `..`）。
+		const record = asRecord(options.input);
+		const jobId = typeof record?.jobId === "string" ? record.jobId.trim() : "";
+		const root = backgroundJobsRoot(options.env);
+		if (jobId.length > 0 && root) {
+			subjects.push(
+				...pathSubjectsFor(
+					[
+						{
+							raw: join(root, jobId),
+							origin: BACKGROUND_JOB_DELETE_TOOLS.has(toolKey)
+								? "job-delete"
+								: "job-read",
+						},
+					],
+					options,
+					opaque,
+				),
+			);
+		}
 	} else {
 		// Unknown / MCP tools: best-effort generic extraction.
 		const paths: string[] = [];

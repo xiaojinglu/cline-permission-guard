@@ -490,6 +490,10 @@ const TOOL_CORPUS: Array<{
 	{ tool: "insert_content", expect: "write" },
 	{ tool: "run_commands", expect: "channel" },
 	{ tool: "execute_command", expect: "channel" },
+	// background-terminal（官方插件）：start 是通道，get/delete 只碰插件自己的 job 目录
+	{ tool: "start_background_command", expect: "channel" },
+	{ tool: "get_background_command", expect: "read" },
+	{ tool: "delete_background_command", expect: "write" },
 	{ tool: "web_fetch", expect: "unmanaged" },
 	{ tool: "use_mcp_tool", expect: "unmanaged" },
 	{ tool: "mcp__filesystem__read_file", expect: "unmanaged" },

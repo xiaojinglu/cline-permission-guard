@@ -534,6 +534,38 @@ export class PermissionGuard {
 			}
 		}
 
+		// background-terminal：`deleteLogs: true` 会 `rm -rf <job 目录>`，
+		// 和 apply_patch 的 Delete 一样，必须要求"可删"档位。
+		const backgroundDelete =
+			options.toolName === "delete_background_command" &&
+			typeof options.input === "object" &&
+			options.input !== null &&
+			(options.input as Record<string, unknown>).deleteLogs === true;
+		if (backgroundDelete) {
+			const offending = result.perSubject.some(
+				(entry) =>
+					entry.subject.kind === "path" &&
+					entry.subject.origin === "job-delete" &&
+					!ruleAllowsDelete(policy, entry.ruleId),
+			);
+			if (offending) {
+				violations.push({
+					decision: "deny",
+					ruleId: "background-delete-needs-delete-level",
+					reason:
+						"delete_background_command 的 deleteLogs=true 会删除 job 目录，需要「可删」档位（delete）",
+				});
+				result = decide({
+					toolName: options.toolName,
+					subjects: extraction.subjects,
+					identity: this.options.identity ?? {},
+					opaque: extraction.opaque,
+					policy,
+					violations,
+				});
+			}
+		}
+
 		return {
 			result,
 			policy,

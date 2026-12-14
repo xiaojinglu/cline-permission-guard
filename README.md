@@ -219,6 +219,24 @@ else if (policy.autoApprove === false) await this.requestToolApproval(...); // �
 完整示例：`examples/permission-policy.json`（v4）；本机实配：`examples/permission-policy.machine.json`；迁移：`bun scripts/migrate-policy.ts <file> --levels`。
 详见 `GUIDE.md` §4.0。
 
+### 适配 background-terminal 插件（`start_/get_/delete_background_command`）
+
+官方插件 `background-terminal` 会绕过 `run_commands` 直接起子进程，所以 `src/extract.ts` 单独接了这三个工具：
+
+| 工具 | 归类 | guard 怎么判 |
+| --- | --- | --- |
+| `start_background_command` | **通道**（和 `run_commands` 同权） | `command` 走完整 shell 解析（分隔符 / 包装器 / 重定向 / 脚本扫描）；**按入参 `cwd` 解析相对路径**（插件是 `spawn(shell, ["-lc", cmd], { cwd })`）；`shell` 不是已知 shell（`sh`/`bash`/`zsh`/`dash`/`ksh`/`fish`）→ 判为不可分析 |
+| `get_background_command` | 读 | `jobId` 还原成 `$CLINE_DATA_DIR/plugins/background-shell/jobs/<jobId>` 交给路径规则；`jobId` 里的 `..` 会被解掉（穿越到 `~/.ssh` 照样 deny） |
+| `delete_background_command` | 写 | 同上；`deleteLogs: true` 会 `rm -rf` job 目录，**需要「可删」档位**（`background-delete-needs-delete-level`） |
+
+三个工具都**没有**、也不该写进 `cline_tools`（`start` 是通道；另两个的路径由 `jobId` 动态生成）。想让清理 job 在只读机器上也能用，加一条精确的宽泛组（放在 `path: "*"` 之前）：
+
+```jsonc
+{ "id": "bg-jobs", "path": "~/.cline/data/plugins/background-shell/jobs/**", "level": "write_no_delete" }
+```
+
+> 注意：命令是 `detached` 起的，守卫只在**启动那一刻**判一次；之后它在后台写什么，静态策略看不到（要兜住这层得靠沙箱/容器）。
+
 ### path 优先的写法（v3，仍支持）
 
 先 `path`，再把两个维度各自的权限列出来；每个数组从上往下读就是优先级：
@@ -617,11 +635,12 @@ tail -f ~/.cline/permission-audit.jsonl
 ```bash
 cd ~/cline-permission-guard
 
-# 1) 单测（364 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率）
+# 1) 单测（379 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal）
 bun test
 bun test test/paths.test.ts          # 只看 path 相关
 bun test test/extract-paths.test.ts  # 只看各工具的路径抽取
 bun test test/script-scan.test.ts    # 只看脚本内容扫描
+bun test test/background-terminal.test.ts  # 只看 background-terminal 适配（通道/cwd/job 目录）
 bun test test/attack-drill.test.ts   # 只看 49 条攻防演练样本
 bun test test/attack-paths.test.ts   # 路径层攻防（软链+`..` / 大小写 / NFC / glob / 批量入参）
 bun test test/attack-shell.test.ts   # 命令层攻防（分隔符 / 包装器 / 重定向 / 内联代码 / 参数顺序）
@@ -683,6 +702,7 @@ cline-permission-guard/
     ├── attack-paths.test.ts         # 路径层攻防：软链+`..` / 大小写 / NFC / glob / 批量入参（40 例）
     ├── attack-shell.test.ts         # 命令层攻防：分隔符 / 包装器 / 重定向 / 内联代码（25 例）
     ├── attack-scan.test.ts          # 内容扫描攻防：动态取属性 / import 闭包 / 路径拼接（71 例）
+    ├── background-terminal.test.ts  # 官方插件适配：start=通道 / get=读 / delete=写（15 例）
     ├── readonly-path.test.ts        # 单文件只读策略（6 例）
     ├── engine.test.ts               # shell 词法/语义
     ├── decide.test.ts               # 判定与合并
