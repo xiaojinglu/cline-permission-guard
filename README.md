@@ -209,36 +209,61 @@ team runtime 在创建 delegated agent 时把 `extensions`（= 本插件）透�
 
 完整示例见 `examples/permission-policy.json`（**逐键注释版**：注释键统一以 `"// ▸ "` 开头，紧贴在它所解释的键**上方**，一眼能和真正的键区分；引擎会忽略它们，文件开头的「图例」也写了这条约定）。**真机在用的配置**见 `examples/permission-policy.machine.json`（macOS 本机布局：`~/.cline` 只读、指定家目录可写、其它一律只读，外加一条 `rules[]` 让无路径主体的元工具不弹窗）。
 
-最小可用版本：
+**当前在用的配置**（形状 = `examples/permission-policy.machine.json`；`levels` 不写 → 用内置四档）：
 
 ```jsonc
 {
-  "defaults": { "decision": "ask", "unanalyzable": "ask" },
-  "paths": [
-    { "id": "credentials", "path": ["~/.ssh/**", "**/.env"],
-      "shell_commands": [{ "match": "*", "decision": "deny", "reason": "credentials" }],
-      "cline_tools":    [{ "match": "*", "decision": "deny", "reason": "credentials" }] },
-    { "id": "prod", "path": "**/prod/**",
-      "shell_commands": [{ "match": "*", "decision": "ask" }],
-      "cline_tools":    [{ "match": "*", "decision": "ask" }] },
-    { "id": "no-sudo", "path": "*",
-      "shell_commands": [{ "match": ["sudo", "/^(sh|bash)\\s+-c/"], "decision": "deny" }] }
+  "version": 4,
+  "defaults": { "decision": "ask", "unanalyzable": "ask", "case_insensitive": "auto" },
+  "allow_auto_approve": true,
+  "on_config_error": "deny_all",
+  "audit": { "enabled": true, "path": "~/.cline/permission-audit.jsonl" },
+  "scan_scripts": true,
+  "on_unreadable_script": "deny",
+  "deny_uninspectable": true,                    // 生产建议开：python -c / xargs / find -exec
+  "uninspectable_allowlist": ["python", "python3"],
+  "deny_destructive_scripts": true,
+  "deny_unscanned_execution": true,
+  "deny_deep_commands": true,
+  "deep_command_allowlist": ["git", "bun", "npm", "npx", "make", "python3"],  // 按本机工具链补
+  "rules": [                                     // ← 唯一能管「纯工具调用」的地方
+    { "id": "meta-tools-allow",
+      "tools": ["ask_question", "ask_followup_question", "search_codebase",
+                "spawn_agent", "ux_verifier", "team_*"],
+      "decision": "allow" }
+  ],
+  "paths": [                                     // 顺序 = 优先级（先命中先赢）
+    { "id": "policy-file", "path": "~/.cline/permission-policy.json", "level": "read_only" },
+    { "id": "credentials", "path": ["~/.aws/**", "~/.config/gcloud/**",
+                                    "**/.env", "**/*.pem", "**/id_rsa"], "level": "no_read" },
+    { "id": "git-hooks",   "path": "**/.git/hooks/**", "level": "no_read" },
+    { "id": "repo",        "path": ["~/code/my-app", "~/code/my-app/**"], "level": "delete" },
+    { "id": "workspace",   "path": ["~/work/", "~/work/**"], "level": "delete" },
+    { "id": "bg-jobs",     "path": "~/.cline/data/plugins/background-shell/jobs/**", "level": "write_no_delete" },
+    { "id": "machine-readonly", "path": "*", "level": "read_only" }   // ← 兜底组：必须有
   ]
 }
 ```
 
+> 三条容易踩的点：
+> 1. **`path: "*"` 兜底组必须有**：没有它时，命令自己不带路径就"没有档位进 play"，脚本内容不会按 `apis` 白名单判；
+> 2. **`rules[]` 不能省**：`spawn_agent` / `team_*` / `ask_question` 这类没有 path/command 主体的工具，只有顶层 `rules` 能管（v4 档位生成的规则命中不了裸 tool 主体）——不写就是 `defaults.decision: ask`，每次弹审批；
+> 3. **`levels` 不要抄**：内置四档已经覆盖常见命令，只在要**覆盖**某档白名单时才写（覆盖=整体替换）。
+
 ### v4 档位制（推荐）
 
-`path` 只写档位名，命令/工具/API 清单集中在全局 `levels` 里：
+`path` 只写档位名；命令/工具/API 清单**内置在代码里**（`src/levels.ts`），只有要覆盖某档时才写 `levels`：
 
 ```jsonc
-"paths": [
+"paths": [                                     // 顺序 = 优先级（先命中先赢）
   { "path": "~/.ssh/id_rsa", "level": "read_only" },       // 读放行，改/删/复制全拒
-  { "path": "~/.ssh/**",     "level": "no_read"    },       // 整个目录不可读
+  { "path": "~/.ssh/**",     "level": "no_read"    },      // 整个目录不可读
   { "path": "~/.cline/permission-policy.json", "level": "write_no_delete" },  // 可写不可删
   { "path": "~/work/**",     "level": "delete"    },       // 全放行
+  { "path": "~/.cline/data/plugins/background-shell/jobs/**", "level": "write_no_delete" }, // 插件自己的目录
   { "path": "**/prod/**", "level": "custom",               // ask 只能走 custom
-    "shell_commands": [{ "match": "*", "decision": "ask" }] }
+    "shell_commands": [{ "match": "*", "decision": "ask" }] },
+  { "path": "*",             "level": "read_only"  }        // ← 兜底组：必须有
 ]
 ```
 
@@ -336,9 +361,16 @@ team runtime 在创建 delegated agent 时把 `extensions`（= 本插件）透�
 | `deny_unscanned_execution` | `bool` | 直接按路径执行二进制/编译产物 → 拒（文本脚本改为扫描内容） |
 | `scan_ignore` | `string[]` | 不参与内容扫描的文件（如自带危险字符串的测试脚本）**——每一项都是一个洞，尽量只列具体文件** |
 | `deny_unlisted_scripts` | `bool` | 只允许 `script_allowlist` 里的脚本执行（默认关闭；模型能往可写目录里放脚本，所以它对"主动规避"几乎没有防护价值） |
+| `script_allowlist` | `string[]` | 上一条的白名单（路径 glob）；`deny_unlisted_scripts=false` 时不生效 |
+| `paths[].level` | `string` | 内置档位名（`no_read`/`read_only`/`write_no_delete`/`delete`）或 `custom`；与内联 `shell_commands`/`cline_tools` 互斥 |
+| `paths[].id` / `.user` / `.reason` | | `id` 给审计/报错用；`user` 限定这条规则对谁生效（email / distinctId / 组织 / OS 用户，`"*"`=任何人）；`reason` 出现在 deny 提示里 |
+| `levels` | `object` | **覆盖**内置四档的白名单（整体替换，不是合并）；缺的维度继承内置；**不许写 `decision`/`ask`** |
 | `audit.enabled/path/max_field_length` | | JSONL 审计，默认 `~/.cline/permission-audit.jsonl` |
 
-> 下面这组是**旧格式 `rules[]`（兼容保留）**的字段；新配置请用上面的 `paths`。
+> 下面这组是**顶层 `rules[]`**。它现在不是"历史遗留"：**只有它能表达「纯工具规则」** ——
+> `paths[].cline_tools` 生成的是「路径 × 工具」规则（`subjectKind: "path"`），命中不了没有
+> path / command 主体的工具调用（`ask_question` / `spawn_agent` / `team_*` / `mcp_*`）。
+> 管文件/命令主体仍然建议写 `paths`；纯工具调用只能写这里。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
@@ -568,7 +600,11 @@ echo '{"hookName":"PreToolUse","workspaceRoots":["/ws"],"preToolUse":{"toolName"
 ## 6. 已知限制（明确写在这里，避免误判为“绝对安全”）
 
 1. **不是内核级隔离**。Layer 1+2 是"提高攻击成本 + 留痕"，不是"证明不可能越界"。需要强保证请上 Layer 3。
-2. **多 session 同进程**（Kanban / hub 并行会话）：`setup()` 的 `ctx` 只在初始化时给出，`beforeTool` 上下文里没有 workspace/identity，因此模块内只保留**最近一次** setup 的 guard。同进程多会话且**不同用户/不同 workspace** 时会串。单会话 CLI / 单窗口 VS Code 无影响；需要严格隔离时用文件 hook（每个事件都带 `workspaceRoots`）。
+2. **多 session 同进程**（Kanban / hub 并行会话）：`beforeTool` 的上下文里没有 workspace / identity，插件只在 `setup()` 时见过它们。现在的策略是"**只补不覆盖**"：
+   - `workspaceRoot` 取最近一次**带 `rootPath`** 的 setup（子 agent / teammate 的稀薄 ctx 不会把它打回 `process.cwd()`）；
+   - `identity` 取最近一次**非空**值（同样不会被子 agent 的空 ctx 清掉）。
+
+   仍然存在：同进程里**不同 workspace** 的两个会话并行时，后 setup 的 workspace 会生效（相对路径可能按错的目录解析）。单会话 CLI / 单窗口 VS Code 无影响；要严格隔离用文件 hook（每个事件都带 `workspaceRoots`），或一个进程一个 workspace。
 3. **VS Code 的 `deny` 会中止整个任务**（`stop: true`），不是只跳过这一次工具调用；`allow` 也无法强制自动批准。
 4. **`user` 的粒度依赖宿主**：CLI 场景基本等于 OS 账号，没有 email。
 5. **`command` 正则作用在重建出来的命令行**（引号被规范化），不是原始字节；写正则时按"空格分隔的 argv"想。
@@ -576,7 +612,14 @@ echo '{"hookName":"PreToolUse","workspaceRoots":["/ws"],"preToolUse":{"toolName"
 7. **MCP / 第三方工具的入参是猜的**：靠 `path/files/command/...` 这类键名做通用抽取，抽不到就退化成 tool 级规则。
 8. **静态分析有边界，而且这些边界写进了测试**：`test/attack-drill.test.ts` 里 49 条绕过手法全部拦下，
    另有 3 条"记录现状"的断言（交互式 `python`、`python -m <site-packages 模块>`、纯计算构造路径且无写删 API）。
-   完整攻防记录见 `GUIDE.md` §6.1。
+   完整攻防记录见 `GUIDE.md` §6.1；另外 `attack-paths` / `attack-shell` / `attack-scan` 三个文件共 136 条
+   攻防用例（含 12 类已修绕过与 3 条"安全侧取舍"的误报）。
+9. **策略不能按 agent 角色区分**：子 agent / teammate 与主 agent 走同一套规则，写不出"子 agent 不许删文件"。
+   审计里有 `session.agentId` / `parentAgentId` / `agentRole`，可以事后追责，但不能事前区分。
+10. **后台通道只做一次性判定**：`start_background_command` 是 `detached` 子进程，守卫只在**启动那一刻**按命令判；
+    之后它在后台写什么、访问什么，静态策略看不到（要兜住得靠沙箱/容器）。
+11. **没有 `path: "*"` 兜底组时，内容扫描不生效**：档位要"进 play"才会用 `apis` 白名单判脚本内容；
+    策略只写几条精确路径时，命令自己不带路径 → 没有档位 → 退回 v3 的 needle 判据（覆盖不到 `**/id_rsa` 这类通配规则）。
 
 ---
 
@@ -647,8 +690,10 @@ symlink 两者都是 `false`，会被直接跳过。所以必须**拷贝真实�
 # 1) 看 Cline 自己会加载哪个文件
 cd ~/cline && bun -e "const m=await import('./sdk/packages/shared/src/storage/paths.ts');console.log(m.discoverPluginModulePaths(process.env.HOME+'/.cline/plugins'))"
 
-# 2) 配一条一定会命中的 deny，重启 Desktop 后在对话里让它读 ~/.ssh/id_rsa
-cp examples/permission-policy.json ~/.cline/permission-policy.json
+# 2) 写策略：推荐直接用本机实配（把里面的 /Users/… 换成自己的路径）
+cp examples/permission-policy.machine.json ~/.cline/permission-policy.json
+#    或者用逐键注释模板：cp examples/permission-policy.json ~/.cline/permission-policy.json
+#    之后重启 Desktop，再让它读 ~/.ssh/id_rsa —— 应当被 deny
 
 # 3) 看审计
 tail -f ~/.cline/permission-audit.jsonl
@@ -692,7 +737,8 @@ cline plugin install --force ~/cline-permission-guard
 #   → ~/.cline/plugins/_installed/local/cline-permission-guard-<hash>
 
 # 4) 写策略，然后重启 Desktop / 继续用 cline
-cp examples/permission-policy.json ~/.cline/permission-policy.json
+cp examples/permission-policy.machine.json ~/.cline/permission-policy.json   # 本机实配（推荐）
+#   或：cp examples/permission-policy.json ~/.cline/permission-policy.json  # 逐键注释模板
 ```
 
 配置文件改动**无需重启**：每次工具调用前用 `mtime+size` 检测变化并热加载。
@@ -716,8 +762,8 @@ cp examples/permission-policy.json ~/.cline/permission-policy.json
 cline-permission-guard/
 ├── package.json                     # cline.plugins 清单，capabilities: ["hooks"]
 ├── README.md                        # 本文（设计文档）
-├── examples/permission-policy.json  # v4 档位版示例（推荐，逐键注释）
-├── examples/permission-policy.machine.json  # 本机实配示例（macOS：~/.cline 只读 / 指定目录可写 / 其它只读）
+├── examples/permission-policy.json  # 逐键注释模板（每个键上面一行 "// ▸" 注释）
+├── examples/permission-policy.machine.json  # 本机实配（推荐起点：macOS 布局 + rules + 兜底组）
 ├── scripts/smoke.ts                 # 插件层冒烟测试
 ├── scripts/check.ts                 # 自检：环境/插件发现/策略/样例判定
 ├── scripts/verify-policy.ts         # 用当前真实策略跑固定场景
@@ -733,17 +779,21 @@ cline-permission-guard/
     ├── paths.test.ts                # 路径展开/规范化/软链/NFC/glob（23 例）
     ├── extract-paths.test.ts        # 各工具的路径抽取 + 端到端（18 例）
     ├── script-scan.test.ts          # 脚本内容扫描 / uninspectable（14 例）
+    ├── attack-drill.test.ts         # 攻防演练：脚本内容层 49 条样本
     ├── attack-paths.test.ts         # 路径层攻防：软链+`..` / 大小写 / NFC / glob / 批量入参（40 例）
     ├── attack-shell.test.ts         # 命令层攻防：分隔符 / 包装器 / 重定向 / 内联代码（25 例）
     ├── attack-scan.test.ts          # 内容扫描攻防：动态取属性 / import 闭包 / 路径拼接（71 例）
     ├── background-terminal.test.ts  # 官方插件适配：start=通道 / get=读 / delete=写（16 例）
-    ├── subagent.test.ts            # 子 agent：setup 重入 / 审计归属 / spawn_agent 入参（10 例）
-    ├── agent-team.test.ts          # agent team：teammate 判定 / 审计归属 / team_* 入参（8 例）
-    ├── channel-parity.test.ts      # 通道等价性：run_commands ⇄ start_background_command（6 例 / 41 命令 × 3 策略）
+    ├── subagent.test.ts             # 子 agent：setup 重入 / 审计归属 / spawn_agent 入参（10 例）
+    ├── agent-team.test.ts           # agent team：teammate 判定 / 审计归属 / team_* 入参（8 例）
+    ├── channel-parity.test.ts       # 通道等价性：run_commands ⇄ start_background_command（6 例 / 41 命令 × 3 策略）
     ├── readonly-path.test.ts        # 单文件只读策略（6 例）
+    ├── levels.test.ts               # 四档定义 + 阶梯/覆盖
+    ├── levels-coverage.test.ts      # 档位覆盖率（命令/API/工具语料）+ example 同步
     ├── engine.test.ts               # shell 词法/语义
     ├── decide.test.ts               # 判定与合并
     ├── config.test.ts               # 配置加载 + hook 输出
+    ├── config-format.test.ts        # 新旧配置格式 + 两个维度的隔离
     └── helpers.ts
 ```
 
