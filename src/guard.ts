@@ -31,6 +31,7 @@ import type {
 	DecisionResult,
 	Identity,
 	Policy,
+	SessionInfo,
 	Subject,
 } from "./types";
 
@@ -45,7 +46,7 @@ export interface GuardOptions {
 export interface EvaluateOptions {
 	toolName: string;
 	input: unknown;
-	session?: { agentId?: string; conversationId?: string; runId?: string };
+	session?: SessionInfo;
 	cwd?: string;
 }
 

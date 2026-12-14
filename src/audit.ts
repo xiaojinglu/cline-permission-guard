@@ -1,13 +1,14 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { explain } from "./decide";
-import type { DecisionResult, Policy } from "./types";
+import type { DecisionResult, Policy, SessionInfo } from "./types";
 
 export interface AuditEntry {
 	toolName: string;
 	result: DecisionResult;
 	identity: Record<string, string | undefined>;
-	session?: { agentId?: string; conversationId?: string; runId?: string };
+	/** 谁调的（主 agent / 子 agent）。子 agent 会带 `parentAgentId`。 */
+	session?: SessionInfo;
 	sources: string[];
 }
 

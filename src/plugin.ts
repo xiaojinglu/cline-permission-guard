@@ -3,10 +3,25 @@ import type { AgentPlugin } from "@cline/core";
 import { resolveAuditPath } from "./audit";
 import { resolveClineConfigDir } from "./config";
 import { PermissionGuard } from "./guard";
-import type { Policy } from "./types";
+import type { Identity, Policy, SessionInfo } from "./types";
 
 let guard: PermissionGuard | undefined;
+/**
+ * `setup()` 会**按 agent runtime 各调一次**：`spawn_agent` 创建的子 agent 有自己
+ * 的 runtime，初始化时同样会对插件调 `setup`（见 `@cline/agents` 的
+ * `initialize()`）。子 agent 的上下文可能没有 `workspaceInfo` / `user`，所以
+ * 这里只允许"更全的上下文补充进来"，绝不能被更稀薄的上下文覆盖 —— 否则
+ * workspaceRoot 会退化成 `process.cwd()`、身份规则（`user:`）会对子 agent 失效。
+ */
+let workspaceRoot: string | undefined;
+const identity: Identity = {};
 const reported = new Set<string>();
+
+function setIfEmpty<T extends keyof Identity>(key: T, value: Identity[T]): void {
+	if (!identity[key] && value) {
+		identity[key] = value;
+	}
+}
 
 function homeDirectory(env: Record<string, string | undefined>): string {
 	return env.HOME ?? env.USERPROFILE ?? homedir();
@@ -31,7 +46,7 @@ function reportOnce(policy: Policy): void {
 function decideOnce(
 	toolName: string,
 	input: unknown,
-	session: { agentId?: string; conversationId?: string; runId?: string },
+	session: SessionInfo,
 	env: Record<string, string | undefined>,
 ): { skip?: boolean; reason?: string; policy?: { enabled: boolean; autoApprove: boolean }; input?: unknown } | undefined {
 	if (!guard) {
@@ -97,16 +112,22 @@ const plugin: AgentPlugin = {
 
 	setup(_api, ctx) {
 		const env = process.env as Record<string, string | undefined>;
+		// 子 agent 的 setup 可能没有 workspaceInfo：只在拿到了 path 时才更新。
+		const rootPath = ctx.workspaceInfo?.rootPath?.trim();
+		if (rootPath) {
+			workspaceRoot = rootPath;
+		}
+		workspaceRoot ??= process.cwd();
+		// 身份只补空，不用"没有 user 的上下文"把已有的 email/userId 抹掉。
+		setIfEmpty("email", ctx.user?.email);
+		setIfEmpty("userId", ctx.user?.distinctId);
+		setIfEmpty("organizationId", ctx.user?.organizationId);
+		setIfEmpty("osUser", env.USER ?? env.LOGNAME);
 		guard = new PermissionGuard({
-			workspaceRoot: ctx.workspaceInfo?.rootPath ?? process.cwd(),
+			workspaceRoot,
 			home: homeDirectory(env),
 			env,
-			identity: {
-				email: ctx.user?.email,
-				userId: ctx.user?.distinctId,
-				organizationId: ctx.user?.organizationId,
-				osUser: env.USER ?? env.LOGNAME,
-			},
+			identity: { ...identity },
 		});
 		reportOnce(guard.refresh().policy);
 	},
@@ -119,6 +140,9 @@ const plugin: AgentPlugin = {
 					input,
 					{
 						agentId: snapshot.agentId,
+						// 子 agent / teammate 才有：审计里能分清"谁干的"。
+						parentAgentId: snapshot.parentAgentId ?? undefined,
+						agentRole: snapshot.agentRole,
 						conversationId: snapshot.conversationId,
 						runId: snapshot.runId,
 					},

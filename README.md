@@ -125,6 +125,17 @@ else if (policy.autoApprove === false) await this.requestToolApproval(...); // �
 
 `sdk/packages/core/src/runtime/host/local/spawn-tool.ts:165` 与 `.../team/delegated-agent.ts:124` 在创建子 agent 时透传 `config.extensions`，子 agent 的 `beforeTool` 同样会跑本插件。
 
+具体细节（在已发布包的 `@cline/agents` dist 里核对过，`test/subagent.test.ts` 锁住行为）：
+
+| 事实 | 对 guard 的影响 |
+| --- | --- |
+| `snapshot` 带 `agentId / agentRole / parentAgentId / conversationId / runId` | 审计里能分清"哪个 agent 干的"（`session.parentAgentId` / `session.agentRole`） |
+| 子 agent 有独立 runtime，初始化时**会再调一次插件 `setup()`** | 子 agent 的 ctx 可能没有 `workspaceInfo` / `user`；插件只允许"更全的上下文补进来"，**不会被更稀薄的覆盖**（否则 workspaceRoot 会退化成 `process.cwd()`、`user:` 规则会对子 agent 失效） |
+| `spawn_agent` 入参只有 `{ systemPrompt, task }` | 子 agent 的 workspace 与父 agent 相同，相对路径解析一致；prompt 里的路径文本**不会**被当成路径主体（`PATH_INPUT_KEYS` 不含 `task`/`systemPrompt`），所以"任务描述里提到 `~/.ssh/id_rsa`"不会把 spawn 本身拦掉 |
+| 子 agent 的工具调用与父 agent 共用同一份策略文件 | 策略热加载对所有 agent 生效；子 agent 无法用不同 workspace 绕过（它没有 cwd 覆盖入口） |
+
+**已知边界**：策略目前**不能按 agent 区分**（没有 `rules[].agentRole` 这类维度），所以写不出"子 agent 不许删文件"。审计字段已经就位，需要的话可以作为下一步。
+
 ---
 
 ## 1. 架构
@@ -635,12 +646,13 @@ tail -f ~/.cline/permission-audit.jsonl
 ```bash
 cd ~/cline-permission-guard
 
-# 1) 单测（383 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal）
+# 1) 单测（393 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
 bun test
 bun test test/paths.test.ts          # 只看 path 相关
 bun test test/extract-paths.test.ts  # 只看各工具的路径抽取
 bun test test/script-scan.test.ts    # 只看脚本内容扫描
 bun test test/background-terminal.test.ts  # 只看 background-terminal 适配（通道/cwd/job 目录）
+bun test test/subagent.test.ts       # 只看子 agent：setup 重入 / 审计归属 / spawn_agent 入参
 bun test test/attack-drill.test.ts   # 只看 49 条攻防演练样本
 bun test test/attack-paths.test.ts   # 路径层攻防（软链+`..` / 大小写 / NFC / glob / 批量入参）
 bun test test/attack-shell.test.ts   # 命令层攻防（分隔符 / 包装器 / 重定向 / 内联代码 / 参数顺序）
@@ -702,7 +714,8 @@ cline-permission-guard/
     ├── attack-paths.test.ts         # 路径层攻防：软链+`..` / 大小写 / NFC / glob / 批量入参（40 例）
     ├── attack-shell.test.ts         # 命令层攻防：分隔符 / 包装器 / 重定向 / 内联代码（25 例）
     ├── attack-scan.test.ts          # 内容扫描攻防：动态取属性 / import 闭包 / 路径拼接（71 例）
-    ├── background-terminal.test.ts  # 官方插件适配：start=通道 / get=读 / delete=写（15 例）
+    ├── background-terminal.test.ts  # 官方插件适配：start=通道 / get=读 / delete=写（16 例）
+    ├── subagent.test.ts            # 子 agent：setup 重入 / 审计归属 / spawn_agent 入参（10 例）
     ├── readonly-path.test.ts        # 单文件只读策略（6 例）
     ├── engine.test.ts               # shell 词法/语义
     ├── decide.test.ts               # 判定与合并

@@ -147,6 +147,20 @@ export interface Identity {
 	osUser?: string;
 }
 
+/**
+ * 谁在调这个工具。**只进审计，不参与规则匹配**（目前策略无法区分主/子 agent）。
+ * 子 agent 的字段来自 `beforeTool` 的 `snapshot`（`AgentRuntimeStateSnapshot`）。
+ */
+export interface SessionInfo {
+	agentId?: string;
+	/** 子 agent / teammate 才有：创建它的父 agent。 */
+	parentAgentId?: string | null;
+	/** 宿主给的角色（`spawn_agent` 的子 agent 通常是 undefined 或自定义值）。 */
+	agentRole?: string;
+	conversationId?: string;
+	runId?: string;
+}
+
 /** A unit of authority the policy is evaluated against. */
 export type Subject =
 	| { kind: "path"; path: string; realPath: string; origin: string }
