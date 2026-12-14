@@ -414,7 +414,27 @@ v3 分组写法里，`shell_commands` 生成的规则带 `subjectKind: "command"
 
 ### 配方：把单个文件设为只读
 
-一条 path 组、两个维度各写一份白名单，最后各自兜底 deny：
+**推荐写法（v4 档位）——只要 3 条 `paths`：**
+
+```jsonc
+"paths": [                                              // 顺序 = 优先级（先命中先赢）
+  { "id": "private-key", "path": "~/.ssh/id_rsa", "level": "read_only" },  // 读放行；改/删/移/复制全拒
+  { "id": "ssh-dir",     "path": "~/.ssh/**",     "level": "no_read"   },  // 同目录其它文件仍不可读
+  { "id": "machine",     "path": "*",             "level": "read_only" }   // 兜底组（必须有）
+]
+```
+
+为什么不用再列白名单：
+
+1. `read_only` 档的 shell 清单里**只有读命令**（`cat/head/tail/less/grep/stat/ls/wc/file/…`），
+   `rm/mv/cp/ln/tee/truncate/chmod/sed -i` 都不在档内 → 直接落到该档的兜底 deny；
+2. `read_files` 在 `read_only` 的工具清单里，`editor`/`apply_patch` 不在 → 工具维度同理；
+3. `echo x > 目标` 这种**纯重定向写入**由 guard 层按档位判（`read_only.redirect`）→ deny。
+
+> 想放行某个**不在档内**的动作（例如 `awk`），才需要覆盖
+> `levels.read_only.shell_commands.allow`，或者对这一组用 `level: "custom"` 写内联规则。
+
+**旧写法（v3 内联，等价，仍支持）** —— 一条 path 组、两个维度各写一份白名单，最后各自兜底 deny：
 
 ```jsonc
 { "id": "test-key", "path": "~/.ssh/test_rsa",
@@ -428,13 +448,13 @@ v3 分组写法里，`shell_commands` 生成的规则带 `subjectKind: "command"
   ] }
 ```
 
-两个设计要点：
+三个设计要点（两种写法都适用）：
 
 1. 兜底条目只写 `match: "*"`，所以它覆盖**该维度的所有**动作；漏在 allow 名单外的动作一律落到 deny（fail-safe），不需要穷举 `rm/mv/truncate/sed -i/tee/…`。
 2. `cp` / `ln` 也会被拒 —— 把只读文件复制/硬链到别处等于外泄，安全侧这么处理更合理；确实要放行再往 allow 白名单里加。
 3. 同目录的其它文件由后面的 `~/.ssh/**` 组整体拒绝（先命中先赢）。
 
-回归测试：`test/readonly-path.test.ts`（读放行 / 编辑拦截 / 删除拦截 / 重定向拦截 / 同目录其它文件仍全禁）。
+回归测试：`test/readonly-path.test.ts` —— **v3 与 v4 两种写法各跑一遍**（读放行 / 编辑拦截 / 删除拦截 / 重定向拦截 / 同目录其它文件仍全禁）。
 
 ### 弹窗策略：`allow_auto_approve`
 
@@ -711,7 +731,7 @@ tail -f ~/.cline/permission-audit.jsonl
 ```bash
 cd ~/cline-permission-guard
 
-# 1) 单测（407 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
+# 1) 单测（411 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
 bun test
 bun test test/paths.test.ts          # 只看 path 相关
 bun test test/extract-paths.test.ts  # 只看各工具的路径抽取
@@ -787,7 +807,7 @@ cline-permission-guard/
     ├── subagent.test.ts             # 子 agent：setup 重入 / 审计归属 / spawn_agent 入参（10 例）
     ├── agent-team.test.ts           # agent team：teammate 判定 / 审计归属 / team_* 入参（8 例）
     ├── channel-parity.test.ts       # 通道等价性：run_commands ⇄ start_background_command（6 例 / 41 命令 × 3 策略）
-    ├── readonly-path.test.ts        # 单文件只读策略（6 例）
+    ├── readonly-path.test.ts        # 单文件只读策略：v3 与 v4 两种写法（10 例）
     ├── levels.test.ts               # 四档定义 + 阶梯/覆盖
     ├── levels-coverage.test.ts      # 档位覆盖率（命令/API/工具语料）+ example 同步
     ├── engine.test.ts               # shell 词法/语义
