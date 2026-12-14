@@ -7,18 +7,21 @@ import type { Identity, Policy, SessionInfo } from "./types";
 
 let guard: PermissionGuard | undefined;
 /**
- * `setup()` 会**按 agent runtime 各调一次**：`spawn_agent` 创建的子 agent 有自己
- * 的 runtime，初始化时同样会对插件调 `setup`（见 `@cline/agents` 的
- * `initialize()`）。子 agent 的上下文可能没有 `workspaceInfo` / `user`，所以
- * 这里只允许"更全的上下文补充进来"，绝不能被更稀薄的上下文覆盖 —— 否则
- * workspaceRoot 会退化成 `process.cwd()`、身份规则（`user:`）会对子 agent 失效。
+ * `setup()` 会**按 agent runtime 各调一次**：`spawn_agent` 的子 agent、agent team 的
+ * teammate 都有各自的 runtime，初始化时同样会对插件调 `setup`（见 `@cline/agents`
+ * 的 `initialize()`）。它们的 ctx 可能没有 `workspaceInfo` / `user`，所以：
+ *   - workspaceRoot 只在拿到 `rootPath` 时才更新；
+ *   - identity 只在拿到**非空值**时更新（undefined / 空串不覆盖）。
+ * 否则 workspaceRoot 会退化成 `process.cwd()`、`user:` 规则会对子 agent 失效。
  */
 let workspaceRoot: string | undefined;
 const identity: Identity = {};
 const reported = new Set<string>();
 
-function setIfEmpty<T extends keyof Identity>(key: T, value: Identity[T]): void {
-	if (!identity[key] && value) {
+function setIfPresent<T extends keyof Identity>(key: T, value: Identity[T]): void {
+	// undefined / 空串（子 agent 的稀薄 ctx）不覆盖；有值就以最新为准
+	// （同一进程里多个 agent 共用这份状态，最后设置的非空身份生效）。
+	if (value) {
 		identity[key] = value;
 	}
 }
@@ -119,10 +122,10 @@ const plugin: AgentPlugin = {
 		}
 		workspaceRoot ??= process.cwd();
 		// 身份只补空，不用"没有 user 的上下文"把已有的 email/userId 抹掉。
-		setIfEmpty("email", ctx.user?.email);
-		setIfEmpty("userId", ctx.user?.distinctId);
-		setIfEmpty("organizationId", ctx.user?.organizationId);
-		setIfEmpty("osUser", env.USER ?? env.LOGNAME);
+		setIfPresent("email", ctx.user?.email);
+		setIfPresent("userId", ctx.user?.distinctId);
+		setIfPresent("organizationId", ctx.user?.organizationId);
+		setIfPresent("osUser", env.USER ?? env.LOGNAME);
 		guard = new PermissionGuard({
 			workspaceRoot,
 			home: homeDirectory(env),

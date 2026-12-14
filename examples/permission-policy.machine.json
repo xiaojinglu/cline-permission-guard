@@ -60,10 +60,11 @@
 				"ask_followup_question",
 				"search_codebase",
 				"spawn_agent",
-				"ux_verifier"
+				"ux_verifier",
+				"team_*"
 			],
 			"decision": "allow",
-			"reason": "无路径主体的元工具：不看文件、不执行命令"
+			"reason": "无路径主体的元工具：不看文件、不执行命令（team_* 是 agent team 的编排工具，真正干活仍受管控）"
 		}
 	],
 	"paths": [

@@ -136,6 +136,26 @@ else if (policy.autoApprove === false) await this.requestToolApproval(...); // �
 
 **已知边界**：策略目前**不能按 agent 区分**（没有 `rules[].agentRole` 这类维度），所以写不出"子 agent 不许删文件"。审计字段已经就位，需要的话可以作为下一步。
 
+**6) agent team（teammate / `team_*`）同样受管控**
+
+team runtime 在创建 delegated agent 时把 `extensions`（= 本插件）透传下去，所以 **teammate 的每个工具调用也走 `beforeTool`**；delegated agent 的连接配置回落到 **lead session 的 cwd/workspaceRoot**，没有独立的 workspace 覆盖入口。审计里 `session.agentId` / `parentAgentId` 能区分是哪个 teammate（`agentRole` 由宿主填，可能为空）。
+
+`team_*` 全是**编排工具**（spawn teammate / run task / mailbox / mission log / outcome …），入参只有 id、标题、正文，没有路径或命令主体，所以它们不会被 `extract` 抽成 subject —— 判定落 `defaults.decision`。这意味着：
+
+- 默认 `ask` 的策略下，**每次 team 操作都会弹审批**（不是被拦，是要你点同意）；
+- 想让它们静默，在顶层 `rules` 放行即可（`examples/permission-policy.machine.json` 已经这么配）：
+
+```jsonc
+{ "id": "meta-tools-allow",
+  "tools": ["ask_question", "spawn_agent", "team_*", "ux_verifier"],
+  "decision": "allow",
+  "reason": "无路径主体的元工具" }
+```
+
+> 放行 `team_*` 只放行"编排动作"，**不放行 teammate 实际干的活**：teammate 的 `read_files` / `run_commands` / `editor` 仍然逐个过策略（`test/agent-team.test.ts` 里已验证：teammate 读受管路径 → deny、相对路径按 lead workspace 解析、`user:` 规则照旧生效、两个 teammate 交替调用无状态串扰）。
+
+**已知边界**：teammate 若被宿主放到独立进程运行，就是"各自 `setup()` + 各自读同一份策略文件"，结论一致但不共享进程内状态；跨进程的 cwd 由那个 session 自己的 `cwd` 决定。
+
 ---
 
 ## 1. 架构
@@ -646,13 +666,14 @@ tail -f ~/.cline/permission-audit.jsonl
 ```bash
 cd ~/cline-permission-guard
 
-# 1) 单测（393 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
+# 1) 单测（401 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
 bun test
 bun test test/paths.test.ts          # 只看 path 相关
 bun test test/extract-paths.test.ts  # 只看各工具的路径抽取
 bun test test/script-scan.test.ts    # 只看脚本内容扫描
 bun test test/background-terminal.test.ts  # 只看 background-terminal 适配（通道/cwd/job 目录）
 bun test test/subagent.test.ts       # 只看子 agent：setup 重入 / 审计归属 / spawn_agent 入参
+bun test test/agent-team.test.ts     # 只看 agent team：teammate 判定 / 审计归属 / team_* 入参
 bun test test/attack-drill.test.ts   # 只看 49 条攻防演练样本
 bun test test/attack-paths.test.ts   # 路径层攻防（软链+`..` / 大小写 / NFC / glob / 批量入参）
 bun test test/attack-shell.test.ts   # 命令层攻防（分隔符 / 包装器 / 重定向 / 内联代码 / 参数顺序）
@@ -716,6 +737,7 @@ cline-permission-guard/
     ├── attack-scan.test.ts          # 内容扫描攻防：动态取属性 / import 闭包 / 路径拼接（71 例）
     ├── background-terminal.test.ts  # 官方插件适配：start=通道 / get=读 / delete=写（16 例）
     ├── subagent.test.ts            # 子 agent：setup 重入 / 审计归属 / spawn_agent 入参（10 例）
+    ├── agent-team.test.ts          # agent team：teammate 判定 / 审计归属 / team_* 入参（8 例）
     ├── readonly-path.test.ts        # 单文件只读策略（6 例）
     ├── engine.test.ts               # shell 词法/语义
     ├── decide.test.ts               # 判定与合并
