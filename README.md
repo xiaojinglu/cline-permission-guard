@@ -207,7 +207,7 @@ team runtime 在创建 delegated agent 时把 `extensions`（= 本插件）透�
 2. `~/.cline/permission-policy.json`（全局）
 3. `<workspace>/.cline/permission-policy.json`（项目级，优先）
 
-完整示例见 `examples/permission-policy.json`（**逐键注释版**：每个键、每个取值旁边都用 `"// …"` 写了说明，引擎会忽略这些键）。**真机在用的配置**见 `examples/permission-policy.machine.json`（macOS 本机布局：`~/.cline` 只读、指定家目录可写、其它一律只读，外加一条 `rules[]` 让无路径主体的元工具不弹窗）。
+完整示例见 `examples/permission-policy.json`（**逐键注释版**：注释键统一以 `"// ▸ "` 开头，紧贴在它所解释的键**上方**，一眼能和真正的键区分；引擎会忽略它们，文件开头的「图例」也写了这条约定）。**真机在用的配置**见 `examples/permission-policy.machine.json`（macOS 本机布局：`~/.cline` 只读、指定家目录可写、其它一律只读，外加一条 `rules[]` 让无路径主体的元工具不弹窗）。
 
 最小可用版本：
 
