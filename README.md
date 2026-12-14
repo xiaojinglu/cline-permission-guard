@@ -666,7 +666,7 @@ tail -f ~/.cline/permission-audit.jsonl
 ```bash
 cd ~/cline-permission-guard
 
-# 1) 单测（401 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
+# 1) 单测（407 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
 bun test
 bun test test/paths.test.ts          # 只看 path 相关
 bun test test/extract-paths.test.ts  # 只看各工具的路径抽取
@@ -674,6 +674,7 @@ bun test test/script-scan.test.ts    # 只看脚本内容扫描
 bun test test/background-terminal.test.ts  # 只看 background-terminal 适配（通道/cwd/job 目录）
 bun test test/subagent.test.ts       # 只看子 agent：setup 重入 / 审计归属 / spawn_agent 入参
 bun test test/agent-team.test.ts     # 只看 agent team：teammate 判定 / 审计归属 / team_* 入参
+bun test test/channel-parity.test.ts # 只看通道等价性：run_commands ⇄ start_background_command
 bun test test/attack-drill.test.ts   # 只看 49 条攻防演练样本
 bun test test/attack-paths.test.ts   # 路径层攻防（软链+`..` / 大小写 / NFC / glob / 批量入参）
 bun test test/attack-shell.test.ts   # 命令层攻防（分隔符 / 包装器 / 重定向 / 内联代码 / 参数顺序）
@@ -738,6 +739,7 @@ cline-permission-guard/
     ├── background-terminal.test.ts  # 官方插件适配：start=通道 / get=读 / delete=写（16 例）
     ├── subagent.test.ts            # 子 agent：setup 重入 / 审计归属 / spawn_agent 入参（10 例）
     ├── agent-team.test.ts          # agent team：teammate 判定 / 审计归属 / team_* 入参（8 例）
+    ├── channel-parity.test.ts      # 通道等价性：run_commands ⇄ start_background_command（6 例 / 41 命令 × 3 策略）
     ├── readonly-path.test.ts        # 单文件只读策略（6 例）
     ├── engine.test.ts               # shell 词法/语义
     ├── decide.test.ts               # 判定与合并
