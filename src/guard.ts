@@ -361,11 +361,27 @@ export class PermissionGuard {
 			}
 		}
 
+		// 有脚本/内联代码，但**没有任何档位命中**（例如 `bash <<EOF … EOF` 的命令
+		// 自己不带路径）→ 按 read_only 扫内容。否则 v4 策略下这种 payload 会
+		// 因为"没档位进 play"直接放行（v3 的 needle 判据对 `**/id_rsa` 这类
+		// 通配规则也提不出 needle）。
+		if (
+			!strictestLevel &&
+			(scanTargets.size > 0 || extraction.inlineCode.length > 0) &&
+			policy.rules.some((rule) => rule.level)
+		) {
+			strictestLevel = "read_only";
+		}
+
 		// 4) Scripts + build configs: read the content, look for protected paths
 		//    and destructive operations.
 		if (
 			policy.scanScripts &&
-			(scanTargets.size > 0 || extraction.inspectPaths.length > 0)
+			(scanTargets.size > 0 ||
+				extraction.inspectPaths.length > 0 ||
+				// `bash <<EOF … EOF` / `python3 -c "…"`：payload 不在文件里，
+				// 但一样要按档位的 apis 白名单扫（否则 v4 下 heredoc 直接放行）。
+				extraction.inlineCode.length > 0)
 		) {
 			// Only *executed* scripts go through the allowlist; pom.xml/package.json
 			// / .git/config are inspected regardless of it.
@@ -399,7 +415,7 @@ export class PermissionGuard {
 			for (const path of scan.contentPaths) {
 				levelOfPath(path);
 			}
-			strictestLevel = strictestOf(policy, levelsInPlay);
+			strictestLevel = strictestOf(policy, levelsInPlay) ?? strictestLevel;
 
 			// 4b) 档位生效：用该档位的 API 白名单判脚本内容（Phase 2）
 			if (strictestLevel) {

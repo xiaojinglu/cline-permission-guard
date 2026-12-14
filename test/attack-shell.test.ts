@@ -72,6 +72,22 @@ const POLICY_READ_ONLY = {
 	paths: [{ id: "ro", path: TARGET, level: "read_only" }],
 };
 
+/** 策略 B2：v4 兜底组，验证"命令不带路径参数"时内联代码也按档位扫。 */
+const POLICY_V4_MACHINE = {
+	version: 4,
+	defaults: { decision: "allow", unanalyzable: "ask" },
+	allow_auto_approve: true,
+	paths: [{ id: "machine", path: "*", level: "read_only" }],
+};
+
+/** 策略 B3：v4 兜底组给到 write_no_delete（解释器/构建工具可用），用来验证 API 类别判定。 */
+const POLICY_V4_WRITE = {
+	version: 4,
+	defaults: { decision: "allow", unanalyzable: "ask" },
+	allow_auto_approve: true,
+	paths: [{ id: "machine", path: "*", level: "write_no_delete" }],
+};
+
 /** 策略 C：命令规则（多词 pattern）。 */
 const POLICY_CMD_DENY = {
 	version: 3,
@@ -410,6 +426,33 @@ describe("已修绕过：命令切分/匹配（回归）", () => {
 			console.log("bug12:", command, "=>", result.decision, JSON.stringify(extraction.opaque));
 			expect(result.decision).not.toBe("allow");
 		}
+	});
+});
+
+// ─────────────────────────────────────────────────────────────
+// v4 内联代码：命令本身不带路径参数（`bash <<EOF`）也必须按档位扫
+// ─────────────────────────────────────────────────────────────
+describe("已修绕过：v4 下没有路径参数的内联代码", () => {
+	test("`bash <<EOF` 里的 delete 被档位拦下（命令本身不带路径）", () => {
+		expect(
+			run(POLICY_V4_WRITE, `bash <<EOF\nrm -f ${join(workspace, "x.txt")}\nEOF`)
+				.result.decision,
+		).toBe("deny");
+	});
+
+	test("`bash <<EOF` 里的只读命令不受影响", () => {
+		expect(
+			run(POLICY_V4_WRITE, "bash <<EOF\nls -la\nEOF").result.decision,
+		).not.toBe("deny");
+	});
+
+	test("v4 档位里 `python3 -c` 一律按不可分析处理（设计如此）", () => {
+		expect(
+			run(POLICY_V4_WRITE, `python3 -c "print(1)"`).result.decision,
+		).toBe("deny");
+		expect(
+			run(POLICY_V4_MACHINE, `bash <<EOF\nrm -f ${KEY}\nEOF`).result.decision,
+		).toBe("deny");
 	});
 });
 
