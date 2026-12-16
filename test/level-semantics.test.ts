@@ -259,3 +259,102 @@ describe("④ 一条命令多个不同档位路径：逐个配对", () => {
 		).toBe("allow");
 	});
 });
+
+/**
+ * 用户场景原样：配置里 path1=read_only、path2=delete，同一份代码里
+ * 对 path1 做 read、对 path2 做 delete → 整体应 **allow**（按行各配各的档位）。
+ */
+describe("⑤ p1=read_only + p2=delete：读 p1 + 删 p2 → allow", () => {
+	const ws = tempWorkspace("q3-ws-");
+	const P1 = join(ws, "p1");
+	const P2 = join(ws, "p2");
+	const policy = {
+		version: 4,
+		defaults: { decision: "ask", unanalyzable: "ask" },
+		allow_auto_approve: true,
+		paths: [
+			{ id: "p1", path: `${P1}/**`, level: "read_only" },
+			{ id: "p2", path: `${P2}/**`, level: "delete" },
+			{ id: "ws", path: `${ws}/**`, level: "write_no_delete" },
+			// 解释器 / 构建工具可跑（兜底组，见 README「兜底组必须有」）
+			{ id: "machine", path: "*", level: "write_no_delete" },
+		],
+	};
+	const policyFile = join(ws, ".cline/permission-policy.json");
+	mkdirSync(P1, { recursive: true });
+	mkdirSync(P2, { recursive: true });
+	mkdirSync(join(ws, ".cline"), { recursive: true });
+	writeFileSync(join(P1, "a.txt"), "a", "utf8");
+	writeFileSync(join(P2, "b.txt"), "b", "utf8");
+	writeFileSync(policyFile, JSON.stringify(policy), "utf8");
+
+	function run(toolName: string, input: unknown) {
+		const guard = new PermissionGuard({
+			workspaceRoot: ws,
+			home: ws,
+			env,
+			configPaths: [{ path: policyFile, sourceRank: 100 }],
+		});
+		return guard.evaluate({ toolName, input, cwd: ws }).result;
+	}
+
+	test("python 字面量 / python 变量 / node 三种写法都 allow", () => {
+		const bodies: Array<[string, string]> = [
+			[
+				"lit.py",
+				`import os\nprint(open("${join(P1, "a.txt")}").read())\nos.remove("${join(P2, "b.txt")}")\n`,
+			],
+			[
+				"var.py",
+				`import os\nx = "${join(P1, "a.txt")}"\ny = "${join(P2, "b.txt")}"\nprint(open(x).read())\nos.remove(y)\n`,
+			],
+			[
+				"lit.mjs",
+				`import fs from "node:fs";\nconsole.log(fs.readFileSync("${join(P1, "a.txt")}", "utf8"));\nfs.unlinkSync("${join(P2, "b.txt")}");\n`,
+			],
+		];
+		for (const [name, body] of bodies) {
+			writeFileSync(join(ws, name), body, "utf8");
+			const command = name.endsWith(".py") ? `python3 ${name}` : `node ${name}`;
+			expect({ name, decision: run("run_commands", command).decision }).toEqual({
+				name,
+				decision: "allow",
+			});
+		}
+	});
+
+	test("反向（删 p1 + 写 p2）→ deny", () => {
+		writeFileSync(
+			join(ws, "rev.py"),
+			`import os\nos.remove("${join(P1, "a.txt")}")\nopen("${join(P2, "b.txt")}", "w").write("x")\n`,
+			"utf8",
+		);
+		const result = run("run_commands", "python3 rev.py");
+		expect(result.decision).toBe("deny");
+		expect(result.reason ?? "").toContain("remove");
+	});
+
+	test("没有 `path:\"*\"` 兜底组时：`python3 裸脚本名` 落 defaults=ask（记录现状）", () => {
+		// `python3 lit.py` 这种相对裸脚本名不产生命令路径，path 组规则匹配不上；
+		// 兜底组缺位时命令主体只能吃 defaults.decision。
+		const noCatchAll = {
+			...policy,
+			paths: policy.paths.filter((entry) => entry.id !== "machine"),
+		};
+		const file = join(ws, "qa-policy.json");
+		writeFileSync(file, JSON.stringify(noCatchAll), "utf8");
+		const guard = new PermissionGuard({
+			workspaceRoot: ws,
+			home: ws,
+			env,
+			configPaths: [{ path: file, sourceRank: 100 }],
+		});
+		const result = guard.evaluate({
+			toolName: "run_commands",
+			input: "python3 lit.py",
+			cwd: ws,
+		}).result;
+		expect(result.decision).toBe("ask");
+		expect(result.ruleId).toBeUndefined();
+	});
+});

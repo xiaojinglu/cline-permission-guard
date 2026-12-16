@@ -415,6 +415,9 @@ team runtime 在创建 delegated agent 时把 `extensions`（= 本插件）透�
 | import 别名 | `import os as o` / `import os.path as p` / `import * as f from "node:fs"` / `const f = require("fs")` 先归一化成 `os.` / `fs.` 再匹配 API 词表（`o.remove(p)`、`f.unlinkSync(p)` 都能认） |
 
 > 近似说明：按行推断是静态启发式 —— 变量多次赋值 / 从 argv、env 读路径时不据此放宽（回退最严档位）；别名后来被重新赋值为别的对象可能误判（宁可多判）。
+>
+> 另：`python3 foo.py` / `node foo.mjs` 这种**相对裸脚本名**不产生命令路径（不是 `path` subject），
+> 「按路径分组的规则」匹配不上命令主体 —— 所以兜底组 `path:"*"` 是必须的，否则会落到 `defaults.decision`（默认 ask）。
 
 四个维度之间是 AND；数组内部是 OR（任一 pattern 命中即可）。同一规则里写 `path` + `command` 表示“**这条命令**碰到了**这些路径**”才命中，例如：
 
@@ -747,7 +750,7 @@ tail -f ~/.cline/permission-audit.jsonl
 ```bash
 cd ~/cline-permission-guard
 
-# 1) 单测（426 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
+# 1) 单测（429 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
 bun test
 bun test test/paths.test.ts          # 只看 path 相关
 bun test test/extract-paths.test.ts  # 只看各工具的路径抽取
@@ -825,7 +828,7 @@ cline-permission-guard/
     ├── agent-team.test.ts           # agent team：teammate 判定 / 审计归属 / team_* 入参（8 例）
     ├── channel-parity.test.ts       # 通道等价性：run_commands ⇄ start_background_command（6 例 / 41 命令 × 3 策略）
     ├── readonly-path.test.ts        # 单文件只读策略：v3 与 v4 两种写法（10 例）
-    ├── level-semantics.test.ts      # 档位语义：别名 / truncate 归写 / 跨档位脚本 / 多路径命令（15 例）
+    ├── level-semantics.test.ts      # 档位语义：别名 / truncate 归写 / 跨档位脚本 / 多路径命令（18 例）
     ├── levels.test.ts               # 四档定义 + 阶梯/覆盖
     ├── levels-coverage.test.ts      # 档位覆盖率（命令/API/工具语料）+ example 同步
     ├── engine.test.ts               # shell 词法/语义
