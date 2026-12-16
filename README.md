@@ -269,6 +269,10 @@ team runtime 在创建 delegated agent 时把 `extensions`（= 本插件）透�
 
 四条不变量：**四档只产出 allow/deny**（ask 会让"只读"变"可写"）、**档位全覆盖**（未列入即拒）、
 **档位内 `unanalyzable` 强制 deny**、**`write_no_delete` 不含 delete**（旧名 `write` 是别名）。
+
+> `write_no_delete` 的「删」只指**文件消失**（`rm`/`mv`/`unlink`/`rmdir`/`rename`/`os.remove`/`fs.unlinkSync`…）。
+> **让内容消失不算删**：`truncate -s 0`、`dd of=`、覆盖写、`echo x > f`、`os.truncate`、`fs.truncateSync` 都归「写」→ 放行。
+
 档位可覆盖（`levels.read_only.shell_commands.allow` / `levels.read_only.apis.allowKinds`），
 但**不许写 `decision`/`ask`**。Phase 2 起，脚本内容按档位的 `apis` 白名单判（`read`/`write`/`delete` 类别），
 `exec`/`eval`/`base64`/命令替换这类看不透的构造任何档位都拒。
@@ -399,6 +403,18 @@ team runtime 在创建 delegated agent 时把 `extensions`（= 本插件）透�
 3. **跨 subject 取最严**（`deny > ask > allow`）。这一步保证“一个允许的文件不能给另一个禁止的文件背书”。
 4. 若存在 `unanalyzable` 片段，再与 `defaults.unanalyzable` 取最严。
 5. 无配置文件时插件**完全静默**（不改变任何默认行为），避免装上就炸。
+
+### 判定粒度：`path - 档位 - command` 是**配对**的
+
+一个大原则：**判定的单位是「某个路径 × 某个操作」**，不是「整次调用套一个档位」。三处落地：
+
+| 场景 | 行为 |
+|---|---|
+| 一条命令带多个不同档位的路径 | 按路径拆开逐个配对再取最严。`rm ro/x dl/y`（只读 + 可删）→ **deny**（不再被 delete 组整条放行）；`cp dl/a wn/b`（读 dl + 写 wn）→ allow。**没命中任何规则的路径按中性**（不会把已命中的命令拖到 defaults） |
+| 一个脚本同时碰多个档位的路径 | 按**行**判：该行的路径字面量 / 唯一赋值的变量（`p = "…"; os.remove(p)`）决定这一行用哪个档位（多个字面量取交集）；该行没有任何可解析路径时回退「整份文件的最严档位」。所以「wn 路径写 + dl 路径删」→ allow，「wn 路径删 + dl 路径写」→ deny |
+| import 别名 | `import os as o` / `import os.path as p` / `import * as f from "node:fs"` / `const f = require("fs")` 先归一化成 `os.` / `fs.` 再匹配 API 词表（`o.remove(p)`、`f.unlinkSync(p)` 都能认） |
+
+> 近似说明：按行推断是静态启发式 —— 变量多次赋值 / 从 argv、env 读路径时不据此放宽（回退最严档位）；别名后来被重新赋值为别的对象可能误判（宁可多判）。
 
 四个维度之间是 AND；数组内部是 OR（任一 pattern 命中即可）。同一规则里写 `path` + `command` 表示“**这条命令**碰到了**这些路径**”才命中，例如：
 
@@ -731,7 +747,7 @@ tail -f ~/.cline/permission-audit.jsonl
 ```bash
 cd ~/cline-permission-guard
 
-# 1) 单测（411 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
+# 1) 单测（426 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
 bun test
 bun test test/paths.test.ts          # 只看 path 相关
 bun test test/extract-paths.test.ts  # 只看各工具的路径抽取
@@ -744,6 +760,7 @@ bun test test/attack-drill.test.ts   # 只看 49 条攻防演练样本
 bun test test/attack-paths.test.ts   # 路径层攻防（软链+`..` / 大小写 / NFC / glob / 批量入参）
 bun test test/attack-shell.test.ts   # 命令层攻防（分隔符 / 包装器 / 重定向 / 内联代码 / 参数顺序）
 bun test test/attack-scan.test.ts    # 内容扫描攻防（动态取属性 / 方括号 / Deno / import 闭包 / 路径拼接）
+bun test test/level-semantics.test.ts  # 档位语义：别名 / truncate 归写 / 跨档位脚本 / 多路径命令配对
 
 # 2) 打印插件在每个样例工具调用上的返回值（不需要模型，不需要联网）
 bun scripts/smoke.ts
@@ -808,6 +825,7 @@ cline-permission-guard/
     ├── agent-team.test.ts           # agent team：teammate 判定 / 审计归属 / team_* 入参（8 例）
     ├── channel-parity.test.ts       # 通道等价性：run_commands ⇄ start_background_command（6 例 / 41 命令 × 3 策略）
     ├── readonly-path.test.ts        # 单文件只读策略：v3 与 v4 两种写法（10 例）
+    ├── level-semantics.test.ts      # 档位语义：别名 / truncate 归写 / 跨档位脚本 / 多路径命令（15 例）
     ├── levels.test.ts               # 四档定义 + 阶梯/覆盖
     ├── levels-coverage.test.ts      # 档位覆盖率（命令/API/工具语料）+ example 同步
     ├── engine.test.ts               # shell 词法/语义

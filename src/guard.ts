@@ -16,6 +16,7 @@ import {
 } from "./decide";
 import { extractSubjects } from "./extract";
 import { LEVEL_API_KINDS, type ApiRule } from "./levels";
+import { canonicalize } from "./paths";
 import {
 	classifyExecutable,
 	detectLangs,
@@ -85,6 +86,75 @@ function compileAll(patterns?: readonly string[]): RegExp[] {
 		}
 	}
 	return out;
+}
+
+/** 路径字面量（与 scan.extractPathLiterals 同口径：带分隔符/`~`，无空白）。 */
+function isPathLiteral(value: string): boolean {
+	return (value.includes("/") || value.startsWith("~")) && !/\s/.test(value);
+}
+
+/**
+ * 4b：按行算「这一行允许的类别」。
+ *
+ * 设计原则是「path - 档位 - command」的配对：一个脚本同时碰 write_no_delete 的路径
+ * 和 delete 的路径时，**每一行只按它自己引用的路径**判（多条路径取交集），而不是
+ * 整份文件套「最严档位」。行里没有任何可解析的路径字面量 / 唯一赋值的变量时返回
+ * undefined → 调用方回退到整份文件的最严档位（fail-closed）。
+ */
+function buildAllowedKindsAt(
+	text: string,
+	kindsForLiteral: (literal: string) => readonly ApiKind[] | null,
+): (line: number) => readonly ApiKind[] | undefined {
+	const lines = text.split("\n");
+	const varLits = new Map<string, string[]>();
+	for (const line of lines) {
+		for (const match of line.matchAll(
+			/\b([A-Za-z_]\w*)\s*=\s*["']([^"'\n]+)["']/g,
+		)) {
+			const name = match[1] ?? "";
+			const literal = match[2] ?? "";
+			if (!name || !isPathLiteral(literal)) {
+				continue;
+			}
+			const list = varLits.get(name) ?? [];
+			if (!list.includes(literal)) {
+				list.push(literal);
+			}
+			varLits.set(name, list);
+		}
+	}
+	const bound = [...varLits.entries()].map(([name, literals]) => ({
+		pattern: new RegExp(`\\b${name}\\b`),
+		literals,
+	}));
+	return (line: number) => {
+		const lineText = lines[line - 1] ?? "";
+		const literals = new Set<string>();
+		for (const match of lineText.matchAll(/["']([^"'\n]+)["']/g)) {
+			const literal = match[1] ?? "";
+			if (isPathLiteral(literal)) {
+				literals.add(literal);
+			}
+		}
+		for (const entry of bound) {
+			// 只认「唯一赋值」的变量：多次赋值说明可能是动态的，不据此放宽。
+			if (entry.literals.length === 1 && entry.pattern.test(lineText)) {
+				literals.add(entry.literals[0] ?? "");
+			}
+		}
+		let allowed: ApiKind[] | undefined;
+		for (const literal of literals) {
+			const kinds = kindsForLiteral(literal);
+			if (!kinds) {
+				continue;
+			}
+			allowed =
+				allowed === undefined
+					? [...kinds]
+					: allowed.filter((kind) => kinds.includes(kind));
+		}
+		return allowed;
+	};
 }
 
 /** `apply_patch` 的补丁正文（两种入参形态）。 */
@@ -460,8 +530,36 @@ export class PermissionGuard {
 						langs: inlineLangs.size > 0 ? [...inlineLangs] : undefined,
 					});
 				});
+				const kindsCache = new Map<string, readonly ApiKind[] | null>();
+				const kindsForLiteral = (
+					literal: string,
+				): readonly ApiKind[] | null => {
+					if (kindsCache.has(literal)) {
+						return kindsCache.get(literal) ?? null;
+					}
+					const resolved = canonicalize(literal, {
+						cwd,
+						env: this.env,
+					});
+					let kinds: readonly ApiKind[] | null = null;
+					if (resolved.resolvable) {
+						const level = levelOfPath(resolved.realPath || resolved.absolute);
+						if (level) {
+							kinds = apiKindsOf(policy, level);
+						}
+					}
+					kindsCache.set(literal, kinds);
+					return kinds;
+				};
 				for (const { file, text, langs } of texts) {
-					for (const finding of scanApis(text, { ...apiPolicy, langs })) {
+					// 按「path - command」配对：每行按自己提到的路径所在的档位判
+					// （多条路径取交集）；该行没有可用路径信息时回退最严档位。
+					const allowedKindsAt = buildAllowedKindsAt(text, kindsForLiteral);
+					for (const finding of scanApis(text, {
+						...apiPolicy,
+						langs,
+						allowedKindsAt,
+					})) {
 						violations.push({
 							decision: "deny",
 							ruleId: `${levelName}.api`,

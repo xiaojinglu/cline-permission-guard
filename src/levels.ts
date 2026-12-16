@@ -166,10 +166,11 @@ const WRITE_EXTRA_SHELL = [
 	"/^rsync\\b(?![^\\n]*--delete)/",
 	"scp",
 	"mktemp",
-	// 新建 / 追加
+	// 新建 / 追加 / 清空内容（文件还在 → 写，不是删）
 	"mkdir",
 	"touch",
 	"tee",
+	"truncate",
 	// 原地编辑
 	"patch",
 	"ed",
@@ -252,7 +253,7 @@ const WRITE_EXTRA_SHELL = [
 	"/^git\\b[^|;]*\\srestore\\b(?=[^\\n]*--staged)/",
 ];
 
-/** 删：目标消失或不可恢复。 */
+/** 删：**目标消失**或不可恢复。注意 `truncate` 不在这里 —— 它只让内容消失（归「写」）。 */
 const DELETE_EXTRA_SHELL = [
 	"rm",
 	"unlink",
@@ -260,7 +261,6 @@ const DELETE_EXTRA_SHELL = [
 	"shred",
 	"srm",
 	"mv",
-	"truncate",
 	"/^find\\b[^\\n]*(?:-delete|-exec\\s+rm|-execdir\\s+rm)/",
 	"/^tar\\b[^\\n]*(?:--delete|--remove-files)/",
 	"/^zip\\b[^\\n]*\\s-d\\b/",
@@ -429,10 +429,12 @@ const PYTHON_APIS: ApiRule[] = [
 	rule("python", "write", "logging.FileHandler", "\\blogging\\.FileHandler\\b"),
 	// delete
 	rule("python", "delete", "os/posix.remove/unlink/rmdir", "\\b(?:os|posix)\\.(?:remove|unlink|rmdir|removedirs)\\b"),
-	rule("python", "delete", "from os import remove（别名）", "from\\s+os\\s+import\\s+[^\\n]*\\b(?:remove|unlink|rmdir|removedirs|rename|replace|truncate)\\b"),
+	rule("python", "delete", "from os import remove（别名）", "from\\s+os\\s+import\\s+[^\\n]*\\b(?:remove|unlink|rmdir|removedirs|rename|replace)\\b"),
+	rule("python", "write", "from os import truncate", "from\\s+os\\s+import\\s+[^\\n]*\\btruncate\\b"),
 	rule("python", "delete", "shutil.rmtree/move", "\\bshutil\\.(?:rmtree|move)\\b"),
 	rule("python", "delete", "Path.unlink/rmdir", "\\.(?:unlink|rmdir)\\s*\\("),
-	rule("python", "delete", "os.truncate/ftruncate/replace/rename", "\\bos\\.(?:truncate|ftruncate|replace|rename)\\b"),
+	rule("python", "delete", "os.replace/rename", "\\bos\\.(?:replace|rename)\\b"),
+	rule("python", "write", "os.truncate/ftruncate（只清内容）", "\\bos\\.(?:truncate|ftruncate)\\b"),
 	rule("python", "delete", "Path.rename/replace", "\\.(?:rename|replace)\\s*\\("),
 ];
 
@@ -454,19 +456,21 @@ const NODE_APIS: ApiRule[] = [
 	rule("node", "write", "fs.symlink/link", "\\b(?:symlink|link)(?:Sync)?\\s*\\("),
 	rule("node", "write", "fs.promises.write*", "\\bfs\\.promises\\.(?:writeFile|appendFile|mkdir|copyFile|chmod|chown|utimes|symlink|link)\\b"),
 	rule("node", "delete", "fs.unlink/rm/rmdir", "\\b(?:unlink|rm|rmdir)(?:Sync)?\\s*\\("),
-	rule("node", "delete", "fs.truncate/rename", "\\b(?:truncate|rename)(?:Sync)?\\s*\\("),
-	rule("node", "delete", "fs.promises.unlink/rm", "\\bfs\\.promises\\.(?:unlink|rm|rmdir|truncate|rename)\\b"),
+	rule("node", "delete", "fs.rename", "\\brename(?:Sync)?\\s*\\("),
+	rule("node", "delete", "fs.promises.unlink/rm", "\\bfs\\.promises\\.(?:unlink|rm|rmdir|rename)\\b"),
+	rule("node", "write", "fs.truncate（只清内容）", "\\btruncate(?:Sync)?\\s*\\("),
+	rule("node", "write", "fs.promises.truncate", "\\bfs\\.promises\\.truncate\\b"),
 	// 方括号取值：`fs["unlinkSync"](p)` / `fs.promises["rm"](p)` —— 属性名不再出现在 `.` 后面。
-	rule("node", "delete", "fs[\"unlinkSync\"] 等方括号取值", "\\[\\s*[\"'](?:unlink|rm|rmdir|truncate|rename)(?:Sync)?[\"']\\s*\\]"),
-	rule("node", "write", "fs[\"writeFileSync\"] 等方括号取值", "\\[\\s*[\"'](?:writeFile|appendFile|open|createWriteStream|mkdir|copyFile|chmod|chown|utimes|symlink|link)(?:Sync)?[\"']\\s*\\]"),
+	rule("node", "delete", "fs[\"unlinkSync\"] 等方括号取值", "\\[\\s*[\"'](?:unlink|rm|rmdir|rename)(?:Sync)?[\"']\\s*\\]"),
+	rule("node", "write", "fs[\"writeFileSync\"] 等方括号取值", "\\[\\s*[\"'](?:writeFile|appendFile|open|createWriteStream|mkdir|copyFile|chmod|chown|utimes|symlink|link|truncate)(?:Sync)?[\"']\\s*\\]"),
 	// 别名导入：`import { unlinkSync as u }` / `const { rmSync: x } = fs` —— 名字还在，只是没有 `(`。
 	rule("node", "delete", "别名导入 unlinkSync/rmSync/rmdirSync", "\\b(?:unlinkSync|rmSync|rmdirSync)\\b"),
-	rule("node", "write", "别名导入 writeFileSync/appendFileSync", "\\b(?:writeFileSync|appendFileSync|openSync)\\b"),
+	rule("node", "write", "别名导入 writeFileSync/appendFileSync", "\\b(?:writeFileSync|appendFileSync|openSync|truncateSync)\\b"),
 	// `fs.openSync(p, "w")`：只有带写/追加旗标才算写，`"r"` 仍是读。
 	rule("node", "write", "fs.openSync(…,\"w\"/\"a\")", "\\bopenSync\\s*\\([^)]*[\"'][wa]"),
 	// Deno 运行时（.ts 会按 node 语言扫）
-	rule("node", "delete", "Deno.remove/rename/truncate", "\\bDeno\\.(?:remove|removeSync|rename|renameSync|truncate|truncateSync)\\b"),
-	rule("node", "write", "Deno.writeTextFile/writeFile/create", "\\bDeno\\.(?:writeTextFile|writeTextFileSync|writeFile|writeFileSync|create|createSync|mkdir|mkdirSync)\\b"),
+	rule("node", "delete", "Deno.remove/rename", "\\bDeno\\.(?:remove|removeSync|rename|renameSync)\\b"),
+	rule("node", "write", "Deno.writeTextFile/writeFile/create", "\\bDeno\\.(?:truncate|truncateSync|writeTextFile|writeTextFileSync|writeFile|writeFileSync|create|createSync|mkdir|mkdirSync)\\b"),
 	rule("node", "read", "Deno.readTextFile/readFile", "\\bDeno\\.(?:readTextFile|readTextFileSync|readFile|readFileSync)\\b"),
 ];
 
@@ -512,6 +516,7 @@ const SHELL_APIS: ApiRule[] = [
 	rule("shell", "read", "tar -t（列清单）", "(?:^|[\\s;|&])tar\\s+(?=-[a-zA-Z]*t)(?![^\\n]*(?:--delete|--remove-files|--to-command|\\s-I\\b|-[a-zA-Z]*[cxur]))"),
 	rule("shell", "read", "git log/show/diff/status/blame", "(?:^|[\\s;|&])git\\b[^|;\\n]*\\s(?:log|show|diff|status|blame|ls-files|reflog|cat-file|rev-parse)\\b"),
 	rule("shell", "write", "tee", "(?:^|[\\s;|&])tee\\s"),
+	rule("shell", "write", "truncate / dd of=（只清内容，文件还在）", "(?:^|[\\s;|&])(?:truncate\\s|dd\\s[^\\n]*\\bof=)"),
 	rule("shell", "write", "sed -i / perl -pi", "(?:^|[\\s;|&])(?:sed\\s+[^\\n]*(?:-i|--in-place)|perl\\s+[^\\n]*-[a-zA-Z]*i)"),
 	rule("shell", "write", "cp/install/rsync/scp/mktemp", "(?:^|[\\s;|&])(?:cp|install|rsync|scp|mktemp)\\s"),
 	rule("shell", "write", "mkdir/touch/patch/ed", "(?:^|[\\s;|&])(?:mkdir|touch|patch|ed)\\s"),
@@ -522,7 +527,6 @@ const SHELL_APIS: ApiRule[] = [
 	rule("shell", "write", "重定向 > / >>（非 /dev/）", "(?:^|[^&>])>{1,2}\\s*(?!/dev/)[^\\s;&|]+", true),
 	rule("shell", "delete", "rm/unlink/rmdir/shred/srm", "(?:^|[\\s;|&])(?:rm|unlink|rmdir|shred|srm)\\s"),
 	rule("shell", "delete", "mv", "(?:^|[\\s;|&])mv\\s"),
-	rule("shell", "delete", "truncate / dd of=", "(?:^|[\\s;|&])(?:truncate\\s|dd\\s[^\\n]*\\bof=)"),
 	rule("shell", "delete", "find -delete / -exec rm", "(?:^|[\\s;|&])find\\s[^\\n]*(?:-delete|-exec\\s+rm)"),
 	rule("shell", "delete", "tar --delete / zip -d / rsync --delete", "(?:^|[\\s;|&])(?:tar\\s[^\\n]*--delete|zip\\s+(?=-[a-zA-Z]*d)|rsync\\s[^\\n]*--delete)"),
 	rule("shell", "delete", "git reset --hard / clean -f / rm", "(?:^|[\\s;|&])git\\b[^|;\\n]*\\s(?:reset\\s+--hard|clean\\s+-[a-zA-Z]*f|rm|mv)\\b"),

@@ -192,7 +192,7 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 |---|---|---|
 | `no_read` | 连 `ls`/`stat` 都不给 | 凭据目录、`.git/hooks` |
 | `read_only` | 能读内容与元数据，目标字节不变 | 私钥、只读配置 |
-| `write_no_delete` | 可写**不可删**（`rm`/`mv`/`truncate` 仍拒） | 策略文件、生成产物 |
+| `write_no_delete` | 可写**不可删**（`rm`/`mv`/`unlink` 拒；`truncate` 只清内容，归写 → 放行） | 策略文件、生成产物 |
 | `delete` | 读 + 写 + 删 | 自己的工作目录 |
 
 四条不变量（校验器会拦）：
@@ -310,7 +310,7 @@ needle/destructive 判，而是按该档位允许的 API 类别判：
 | # | id | path | 效果 |
 |---|---|---|---|
 | 1 | `test-key` | `~/.ssh/test_rsa` | 读放行（`read_files` + `cat/head/stat/…`），**其余全拒**（改/删/移/复制外泄） |
-| 2 | `policy-file` | `…/.cline/permission-policy.json` | `rm/mv/truncate/…` 拒；**读、编辑、覆盖放行且不弹窗** |
+| 2 | `policy-file` | `…/.cline/permission-policy.json` | `rm/mv/unlink/…` 拒；**读、编辑、覆盖、truncate 放行且不弹窗** |
 | 3 | `policy-dir` | `~/.cline` | 不许整体删除/改名 |
 | 4 | `ssh-dir-listing` | `~/.ssh` | **只**放行 `ls/stat/file/du`（能看清单）；里面的文件归第 5 组管 |
 | 5 | `credentials` | `~/.ssh/**`、`~/.aws/**`、`~/.config/gcloud/**`、`**/.env`、`**/*.pem`、`**/id_rsa` | 一律拒（第 1、4 组先命中，所以不影响 test_rsa 的读与目录清单） |

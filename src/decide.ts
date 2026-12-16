@@ -366,36 +366,59 @@ export function decide(options: DecideOptions): DecisionResult {
 	const { policy, toolName, identity } = options;
 	const ci = isCaseInsensitive(policy);
 	const hasContent = options.subjects.length > 0;
-	const subjects: Subject[] = [
-		...options.subjects,
-		{ kind: "tool", name: toolName },
-	];
+	// 一条命令带多个路径时，按「path - 档位 - command」配对拆成每个路径一份再判
+	// （跨份取最严）。否则 `ruleMatches` 的 `paths.some(...)` 会让规则只要命中
+	// **任一**路径就套用整组档位 —— `rm ro/x dl/y` 会被 delete 组放行。
+	// 没命中任何规则的路径按「中性」处理（保持旧行为）：不会因为命令里顺带提到
+	// 一个策略没覆盖的路径，就把本来命中的命令拖到 defaults。
+	const units: Array<{ copies: Subject[]; split: boolean }> = [];
+	for (const subject of options.subjects) {
+		if (subject.kind === "command" && subject.paths.length > 1) {
+			units.push({
+				copies: subject.paths.map((path) => ({ ...subject, paths: [path] })),
+				split: true,
+			});
+		} else {
+			units.push({ copies: [subject], split: false });
+		}
+	}
+	units.push({ copies: [{ kind: "tool", name: toolName }], split: false });
 	const perSubject: SubjectDecision[] = [];
 	/** 本次调用命中的规则是否来自某档位（v4：档位内 unanalyzable 强制 deny）。 */
 	let matchedLevel: string | undefined;
 
-	for (const subject of subjects) {
-		let hit: Rule | undefined;
-		for (const rule of policy.rules) {
-			if (ruleMatches(rule, subject, toolName, identity, ci)) {
-				hit = rule;
-				break;
+	for (const unit of units) {
+		const hits: Array<Rule | undefined> = [];
+		for (const subject of unit.copies) {
+			let hit: Rule | undefined;
+			for (const rule of policy.rules) {
+				if (ruleMatches(rule, subject, toolName, identity, ci)) {
+					hit = rule;
+					break;
+				}
 			}
+			hits.push(hit);
 		}
-		if (hit?.level) {
-			matchedLevel ??= hit.level;
-		}
-		// The implicit tool subject is neutral when we already evaluated the
-		// concrete paths/commands, otherwise it carries the default decision.
-		const fallback: Decision =
-			subject.kind === "tool" && hasContent
-				? "allow"
-				: policy.defaults.decision;
-		perSubject.push({
-			subject,
-			decision: hit?.decision ?? fallback,
-			ruleId: hit?.id,
-			reason: hit?.reason,
+		const anyHit = hits.some((hit) => hit !== undefined);
+		unit.copies.forEach((subject, index) => {
+			const hit = hits[index];
+			if (hit?.level) {
+				matchedLevel ??= hit.level;
+			}
+			// The implicit tool subject is neutral when we already evaluated the
+			// concrete paths/commands, otherwise it carries the default decision.
+			const fallback: Decision =
+				subject.kind === "tool" && hasContent
+					? "allow"
+					: unit.split && anyHit
+						? "allow"
+						: policy.defaults.decision;
+			perSubject.push({
+				subject,
+				decision: hit?.decision ?? fallback,
+				ruleId: hit?.id,
+				reason: hit?.reason,
+			});
 		});
 	}
 

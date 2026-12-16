@@ -520,6 +520,51 @@ export interface ApiFinding {
 	line: number;
 }
 
+/**
+ * 把「import 的别名」还原成模块名，返回一份**行号不变**的可扫描文本。
+ *
+ * 覆盖：
+ *   Python  `import os as o` / `import os, sys as s` / `import os.path as p`
+ *   JS/TS   `import * as fs from "node:fs"` / `const fs = require("fs")` / `let fs = require(...)`
+ *
+ * 只替换 `别名.` 这种成员访问（`o.remove(...)` → `os.remove(...)`），不会改普通变量。
+ * 已知近似：别名后来被重新赋值给别的对象时可能误判（按不可信处理，宁可多判）。
+ */
+export function canonicalizeImportAliases(text: string): string {
+	const aliases = new Map<string, string>();
+	for (const match of text.matchAll(/^[ \t]*import[ \t]+([^;\n#]+)/gm)) {
+		for (const part of (match[1] ?? "").split(",")) {
+			const alias =
+				/^[ \t]*([A-Za-z_][\w.]*)[ \t]+as[ \t]+([A-Za-z_]\w*)[ \t]*$/.exec(part);
+			if (!alias) {
+				continue;
+			}
+			const mod = (alias[1] ?? "").split(".").pop() ?? "";
+			if (mod) {
+				aliases.set(alias[2] ?? "", mod);
+			}
+		}
+	}
+	for (const match of text.matchAll(
+		/import[ \t]+\*[ \t]+as[ \t]+(\w+)[ \t]+from[ \t]+["']([^"']+)["']/g,
+	)) {
+		aliases.set(match[1] ?? "", (match[2] ?? "").replace(/^node:/, ""));
+	}
+	for (const match of text.matchAll(
+		/(?:const|let|var)[ \t]+(\w+)[ \t]*=[ \t]*require[ \t]*\([ \t]*["']([^"']+)["'][ \t]*\)/g,
+	)) {
+		aliases.set(match[1] ?? "", (match[2] ?? "").replace(/^node:/, ""));
+	}
+	let out = text;
+	for (const [alias, mod] of aliases) {
+		if (!alias || !mod || alias === mod || mod.includes("/")) {
+			continue;
+		}
+		out = out.replace(new RegExp(`\\b${alias}\\.`, "g"), `${mod}.`);
+	}
+	return out;
+}
+
 /** 脚本内容属于哪种语言（按扩展名 / shebang / 解释器）；认不出来就返回全部。 */
 export function detectLangs(file: string, text: string): Array<ApiRule["lang"]> {
 	const ext = extname(file).toLowerCase();
@@ -580,11 +625,27 @@ export function scanApis(
 		allow?: readonly RegExp[];
 		deny?: readonly RegExp[];
 		langs?: readonly ApiRule["lang"][];
+		/**
+		 * 按行返回该行允许的类别（多条路径按「path-command 配对」取交集）；
+		 * 返回 undefined 表示该行没有可用路径信息 → 回退到 `allowKinds`。
+		 */
+		allowedKindsAt?: (line: number) => readonly ApiKind[] | undefined;
 	},
 ): ApiFinding[] {
 	const findings: ApiFinding[] = [];
+	const seen = new Set<string>();
+	const push = (finding: ApiFinding): void => {
+		const key = `${finding.note}@${finding.line}`;
+		if (seen.has(key)) {
+			return;
+		}
+		seen.add(key);
+		findings.push(finding);
+	};
 	const langs = policy.langs;
 	const languageKnown = langs !== undefined && langs.length === 1;
+	// `import os as o` / `const fs = require("fs")`：先把别名归一化再扫。
+	const source = canonicalizeImportAliases(text);
 	for (const rule of API_RULES) {
 		if (langs && !langs.includes(rule.lang) && rule.lang !== "any") {
 			continue;
@@ -592,37 +653,37 @@ export function scanApis(
 		if (rule.ambiguous && !languageKnown) {
 			continue;
 		}
-		const match = new RegExp(rule.pattern).exec(text);
-		if (!match) {
-			continue;
-		}
-		const snippet = match[0] ?? "";
-		if (policy.allow?.some((pattern) => pattern.test(snippet))) {
-			continue;
-		}
-		if (rule.kind === "opaque") {
-			findings.push({
-				kind: "opaque",
-				note: rule.note,
-				line: lineOf(text, match.index),
-			});
-			continue;
-		}
-		if (!policy.allowKinds.includes(rule.kind)) {
-			findings.push({
-				kind: rule.kind,
-				note: rule.note,
-				line: lineOf(text, match.index),
-			});
+		const pattern = new RegExp(rule.pattern, "g");
+		let match: RegExpExecArray | null;
+		let count = 0;
+		while ((match = pattern.exec(source)) !== null && count < 200) {
+			count += 1;
+			const snippet = match[0] ?? "";
+			if (snippet.length === 0) {
+				pattern.lastIndex += 1;
+				continue;
+			}
+			if (policy.allow?.some((allowed) => allowed.test(snippet))) {
+				continue;
+			}
+			const line = lineOf(source, match.index);
+			if (rule.kind === "opaque") {
+				push({ kind: "opaque", note: rule.note, line });
+				continue;
+			}
+			const kinds = policy.allowedKindsAt?.(line) ?? policy.allowKinds;
+			if (!kinds.includes(rule.kind)) {
+				push({ kind: rule.kind, note: rule.note, line });
+			}
 		}
 	}
 	for (const pattern of policy.deny ?? []) {
-		const match = pattern.exec(text);
+		const match = pattern.exec(source);
 		if (match) {
-			findings.push({
+			push({
 				kind: "denied",
 				note: `档位显式禁止: ${pattern.source}`,
-				line: lineOf(text, match.index),
+				line: lineOf(source, match.index),
 			});
 		}
 	}

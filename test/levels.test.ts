@@ -101,23 +101,23 @@ describe("v4 档位：read_only", () => {
 describe("v4 档位：write（可写不可删）", () => {
 	const paths = [{ id: "w", path: TARGET, level: "write" }];
 
-	test("读与写都放行", () => {
+	test("读与写都放行（含 truncate：只清内容，文件还在）", () => {
 		for (const command of [
 			`cat ${TARGET}`,
 			`cp ${TARGET} /tmp/x`,
 			`cp /tmp/x ${TARGET}`,
 			`touch ${TARGET}`,
+			`truncate -s 0 ${TARGET}`,
 			`chmod 644 ${TARGET}`,
 		]) {
 			expect(decide(paths, "run_commands", command).decision).toBe("allow");
 		}
 	});
 
-	test("删一律拒：rm / mv / truncate / unlink / find -delete", () => {
+	test("删一律拒：rm / mv / unlink / find -delete", () => {
 		for (const command of [
 			`rm -f ${TARGET}`,
 			`mv ${TARGET} /tmp/x`,
-			`truncate -s 0 ${TARGET}`,
 			`unlink ${TARGET}`,
 			`find ${workspace} -name data.txt -delete`,
 		]) {
