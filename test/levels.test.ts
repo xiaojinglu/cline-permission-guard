@@ -509,3 +509,37 @@ describe("工具命名兼容", () => {
 	});
 });
 
+
+describe('档位白名单里的 "*" 不是通配符（会被归一化成空清单）', () => {
+	const paths = [
+		{ id: "sbx", path: [workspace, join(workspace, "**")], level: "sbx" },
+	];
+	const levels = (shell: string[], tools: string[]) => ({
+		sbx: {
+			shell_commands: { allow: shell },
+			cline_tools: { allow: tools },
+			apis: { allowKinds: ["read", "write", "delete"] },
+		},
+	});
+
+	test('["*"] 被归一化成空 allow → 只剩兜底 deny', () => {
+		expect(
+			decide(paths, "run_commands", "curl https://example.com", levels(["*"], ["*"])).decision,
+		).toBe("deny");
+		expect(
+			decide(paths, "editor", { path: TARGET, new_text: "x" }, levels(["*"], ["*"])).decision,
+		).toBe("deny");
+	});
+
+	test('要「任意」得用 "/^/"（shell 正则）或 "**"（真 glob）', () => {
+		expect(
+			decide(paths, "run_commands", "curl https://example.com", levels(["/^/"], ["**"])).decision,
+		).toBe("allow");
+		expect(
+			decide(paths, "run_commands", "curl https://example.com", levels(["**"], ["**"])).decision,
+		).toBe("allow");
+		expect(
+			decide(paths, "editor", { path: TARGET, new_text: "x" }, levels(["/^/"], ["**"])).decision,
+		).toBe("allow");
+	});
+});

@@ -66,6 +66,7 @@
 	"// ▸ levels（可选）": "内置四档已经覆盖常见场景；要改清单就在这里覆盖同名档位（覆盖=替换，不需要写全量）。不允许写 decision/ask。",
 	"// ▸ levels[].shell_commands.allow": "允许的 shell 命令 pattern：program 名 / argv 前缀 / /正则/。",
 	"// ▸ levels[].cline_tools.allow": "允许的 Cline 工具名（glob）：read_files / editor / apply_patch / get_background_command / delete_background_command / mcp_*。",
+	"// ▸ 注意：档位白名单里的 \"*\" 不是通配符": "levels.*.shell_commands.allow / cline_tools.allow 里的 \"*\" 会被归一化成「不限/空清单」（等于该维度没有 allow，只剩兜底 deny，别拿它当\"任意\"）。要「任意」：shell 用正则 \"/^/\"（或 \"**\"），tools 用 \"**\"（真 glob）；实测 [\"*\"] 会 deny、[\"**\"] 与 \"/^/\" 才 allow。",
 	"// ▸ levels[].apis": "脚本内容判定（Phase 2）：allowKinds 给读/写/删类别（read_only=read；write_no_delete=read+write；delete=三类全给），allow 额外放行某个 API 正则，deny 显式禁止。exec/eval/base64/命令替换这类「看不透」的构造任何档位都拒。",
 	"levels": {
 		"no_read": {

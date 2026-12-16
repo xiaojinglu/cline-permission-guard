@@ -445,13 +445,13 @@ team runtime 在创建 delegated agent 时把 `extensions`（= 本插件）透�
 
 这样 `ls/cat/rm/mv/cp/mkdir/chmod/tar/python x.py/node x.mjs/sh s.sh/bun test/npm install/git add` 全部 **allow**（`test/level-semantics.test.ts` ⑥ 逐条锁住），而 `cat ~/.ssh/id_rsa`、`python3 -c`、`curl https://…`、`cp a.txt ~/x` 仍 **deny**。
 
-> 想让「沙盒内**任意**命令」放行（连 `curl`/`awk`/`ssh` 也放）：定义一个自定义档位，用**正则** `/^/` 当兜底（注意 `"*"` 在档位白名单里表示"不限→空清单"，**不是**通配符！）：
+> 想让「沙盒内**任意**命令」放行（连 `curl`/`awk`/`ssh` 也放）：定义一个自定义档位。注意 **`"*"` 在档位白名单里表示"不限/空清单"，不是通配符**（会被归一化成空 allow），要「任意」得用 `"/^/"`（shell 正则）或 `"**"`（真 glob，两边都认）：
 >
 > ```jsonc
 > "levels": {
 >   "sandbox": {
->     "shell_commands": { "allow": ["/^/"] },          // 任意命令（正则匹配整条命令行）
->     "cline_tools":    { "allow": ["*"] },            // 任意工具（glob）
+>     "shell_commands": { "allow": ["/^/"] },          // 任意命令（正则匹配整条命令行；"**" 也行）
+>     "cline_tools":    { "allow": ["**"] },           // 任意工具（注意不是 "*"，那会变空）
 >     "apis":           { "allowKinds": ["read", "write", "delete"] }
 >   }
 > }
@@ -791,7 +791,7 @@ tail -f ~/.cline/permission-audit.jsonl
 ```bash
 cd ~/cline-permission-guard
 
-# 1) 单测（433 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
+# 1) 单测（435 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
 bun test
 bun test test/paths.test.ts          # 只看 path 相关
 bun test test/extract-paths.test.ts  # 只看各工具的路径抽取
