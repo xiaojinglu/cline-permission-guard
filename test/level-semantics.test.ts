@@ -334,13 +334,22 @@ describe("⑤ p1=read_only + p2=delete：读 p1 + 删 p2 → allow", () => {
 		expect(result.reason ?? "").toContain("remove");
 	});
 
-	test("没有 `path:\"*\"` 兜底组时：`python3 裸脚本名` 落 defaults=ask（记录现状）", () => {
-		// `python3 lit.py` 这种相对裸脚本名不产生命令路径，path 组规则匹配不上；
-		// 兜底组缺位时命令主体只能吃 defaults.decision。
+	test("没有 `path:\"*\"` 兜底组时：`python3 裸脚本名` 靠 cwd 兜底命中 ws 组 → allow", () => {
+		// 相对裸脚本名不产生 argv 路径，但命令没有路径参数时会用 **cwd** 兜底当路径主体；
+		// cwd=ws 在 ws/** 组内（write_no_delete，允许 python3）→ allow。
+		// （若 cwd 也不在任何组里，才落 defaults.decision。）
 		const noCatchAll = {
 			...policy,
 			paths: policy.paths.filter((entry) => entry.id !== "machine"),
 		};
+		writeFileSync(
+			join(ws, "lit.py"),
+			`import os
+print(open("${join(P1, "a.txt")}").read())
+os.remove("${join(P2, "b.txt")}")
+`,
+			"utf8",
+		);
 		const file = join(ws, "qa-policy.json");
 		writeFileSync(file, JSON.stringify(noCatchAll), "utf8");
 		const guard = new PermissionGuard({
@@ -354,7 +363,108 @@ describe("⑤ p1=read_only + p2=delete：读 p1 + 删 p2 → allow", () => {
 			input: "python3 lit.py",
 			cwd: ws,
 		}).result;
-		expect(result.decision).toBe("ask");
-		expect(result.ruleId).toBeUndefined();
+		expect(result.decision).toBe("allow");
+
+		// cwd 不在任何组里（且没有兜底组）→ 落 defaults=ask
+		const guard2 = new PermissionGuard({
+			workspaceRoot: ws,
+			home: ws,
+			env,
+			configPaths: [{ path: file, sourceRank: 100 }],
+		});
+		// 用不带脚本的 `ls` 演示：cwd 不在任何组 + 无兜底组 → defaults=ask
+		const outside = guard2.evaluate({
+			toolName: "run_commands",
+			input: "ls -la",
+			cwd: "/definitely-not-in-any-group",
+		}).result;
+		expect(outside.decision).toBe("ask");
+	});
+});
+
+/**
+ * ⑥ 把「可删目录」当 sandbox（同时是 workspace）：常见操作零弹窗/全 allow；
+ *    沙盒外的路径、opaque 构造、list 外命令仍然拦。
+ */
+describe("⑥ delete 目录当 sandbox（= workspace）", () => {
+	const sbx = tempWorkspace("sbx-ws-");
+	const home = tempWorkspace("sbx-home-");
+	mkdirSync(join(sbx, ".cline"), { recursive: true });
+	mkdirSync(join(home, ".ssh"), { recursive: true });
+	writeFileSync(join(home, ".ssh/id_rsa"), "KEY", "utf8");
+	writeFileSync(join(sbx, "a.txt"), "a", "utf8");
+	writeFileSync(join(sbx, "foo.py"), "print(1)\n", "utf8");
+	writeFileSync(join(sbx, "foo.test.ts"), "export {};\n", "utf8");
+	writeFileSync(join(sbx, "s.sh"), "echo hi\n", "utf8");
+	const policyFile = join(sbx, ".cline/permission-policy.json");
+	writeFileSync(
+		policyFile,
+		JSON.stringify({
+			version: 4,
+			defaults: { decision: "ask", unanalyzable: "ask" },
+			allow_auto_approve: true,
+			paths: [
+				{ id: "secret", path: `${home}/.ssh/**`, level: "no_read" },
+				{ id: "sandbox", path: [sbx, `${sbx}/**`], level: "delete" },
+				{ id: "machine", path: "*", level: "read_only" },
+			],
+		}),
+		"utf8",
+	);
+	const sbxEnv = { ...testEnv, HOME: home } as Record<string, string | undefined>;
+
+	function run(command: string) {
+		const guard = new PermissionGuard({
+			workspaceRoot: sbx,
+			home,
+			env: sbxEnv,
+			configPaths: [{ path: policyFile, sourceRank: 100 }],
+		});
+		return guard.evaluate({ toolName: "run_commands", input: { command }, cwd: sbx }).result;
+	}
+
+	test("沙盒内：文件操作 / 解释器 / 测试 / 包管理 / git 写 全部 allow", () => {
+		for (const command of [
+			"ls -la",
+			"cat a.txt",
+			"echo x > a.txt",
+			"rm -f a.txt",
+			"mv a.txt b.txt",
+			"cp a.txt b.txt",
+			"mkdir d",
+			"chmod 644 a.txt",
+			"tar -cf o.tar a.txt",
+			"python3 foo.py",
+			"node foo.test.ts",
+			"sh s.sh",
+			"bun test foo.test.ts",
+			"npm install",
+			"git status",
+			"git add .",
+		]) {
+			expect({ command, decision: run(command).decision }).toEqual({
+				command,
+				decision: "allow",
+			});
+		}
+	});
+
+	test("沙盒外 / opaque / 未列命令仍拦", () => {
+		for (const command of [
+			`cat ${home}/.ssh/id_rsa`,
+			`rm -f ${home}/.ssh/id_rsa`,
+			"python3 -c 'print(1)'",
+			"curl https://example.com",
+		]) {
+			expect({ command, decision: run(command).decision }).toEqual({
+				command,
+				decision: "deny",
+			});
+		}
+	});
+
+	test("沙盒外路径被带进命令时，那份按沙盒外规则判（配对）", () => {
+		expect(run(`cp a.txt ${home}/x.txt`).decision).toBe("deny");
+		expect(run(`cp ${home}/.ssh/id_rsa ./leak`).decision).toBe("deny");
 	});
 });

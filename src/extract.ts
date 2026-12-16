@@ -233,6 +233,13 @@ function commandCandidates(
 			candidates.push({ raw: redirect.target.value, origin });
 		}
 	}
+	// 命令没有任何路径参数时（`python3 foo.py`、`npm install`、`bun test x`…），
+	// 用 **cwd** 兜底当路径主体。否则「按路径分组」的规则永远匹配不上，命令只能吃
+	// 兜底组 —— 把可删目录当 workspace（沙盒）用时 `python3 x.py` 会被只读兜底组拒。
+	// 安全性：真正带路径参数的命令不受影响；沙盒外的路径拆分后那一份仍按它自己的组判。
+	if (candidates.length === 0 && command.cwd) {
+		candidates.push({ raw: command.cwd, origin: "cwd" });
+	}
 	return candidates;
 }
 

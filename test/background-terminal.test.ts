@@ -108,10 +108,20 @@ describe("start_background_command = 通道（命令维度）", () => {
 		expect(result.decision).toBe("deny");
 	});
 
-	test("cwd 里跑只读命令不会被误杀", () => {
+	test("cwd 本身也是路径主体：no_read 目录里 `ls` 也拒", () => {
+		// 命令没有路径参数时用 cwd 兜底当路径主体 —— 在 ~/.ssh（no_read）里 `ls`
+		// 等于列受管目录，必须拒（旧行为是 matching 不上任何组 → 落兜底 read_only → 放行）。
 		const result = run(V4, "start_background_command", {
 			command: "ls -la",
 			cwd: SSH_DIR,
+		});
+		expect(result.decision).toBe("deny");
+	});
+
+	test("cwd 在 read_only 区域里跑只读命令仍然放行", () => {
+		const result = run(V4, "start_background_command", {
+			command: "ls -la",
+			cwd: workspace,
 		});
 		expect(result.decision).not.toBe("deny");
 	});

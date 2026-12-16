@@ -406,18 +406,59 @@ team runtime 在创建 delegated agent 时把 `extensions`（= 本插件）透�
 
 ### 判定粒度：`path - 档位 - command` 是**配对**的
 
-一个大原则：**判定的单位是「某个路径 × 某个操作」**，不是「整次调用套一个档位」。三处落地：
+一个大原则：**判定的单位是「某个路径 × 某个操作」**，不是「整次调用套一个档位」。四处落地：
 
 | 场景 | 行为 |
 |---|---|
 | 一条命令带多个不同档位的路径 | 按路径拆开逐个配对再取最严。`rm ro/x dl/y`（只读 + 可删）→ **deny**（不再被 delete 组整条放行）；`cp dl/a wn/b`（读 dl + 写 wn）→ allow。**没命中任何规则的路径按中性**（不会把已命中的命令拖到 defaults） |
 | 一个脚本同时碰多个档位的路径 | 按**行**判：该行的路径字面量 / 唯一赋值的变量（`p = "…"; os.remove(p)`）决定这一行用哪个档位（多个字面量取交集）；该行没有任何可解析路径时回退「整份文件的最严档位」。所以「wn 路径写 + dl 路径删」→ allow，「wn 路径删 + dl 路径写」→ deny |
 | import 别名 | `import os as o` / `import os.path as p` / `import * as f from "node:fs"` / `const f = require("fs")` 先归一化成 `os.` / `fs.` 再匹配 API 词表（`o.remove(p)`、`f.unlinkSync(p)` 都能认） |
+| **命令没有任何路径参数** | 用 **cwd** 兜底当路径主体（`origin: "cwd"`）。这是「可删目录当 workspace / sandbox」能跑 `python3 x.py`、`bun test x`、`npm install` 的原因；在 `no_read` 目录里 `ls` 也会因此被拒 |
 
 > 近似说明：按行推断是静态启发式 —— 变量多次赋值 / 从 argv、env 读路径时不据此放宽（回退最严档位）；别名后来被重新赋值为别的对象可能误判（宁可多判）。
+
+### 把「可删目录」当 sandbox（`delete` ≠ 任意命令）
+
+先用 `delete` 档到底能跑什么（= 内置 `DELETE_SHELL` 白名单 + 三类 API，**不是任意命令**）：
+
+| 能做 | 仍然拒绝（即使 `delete` 档也一样） |
+|---|---|
+| `cat/ls/grep/find` 读；`cp/mkdir/tee/sed -i/chmod/tar/unzip/curl -o` 写；`rm/mv/unlink/rmdir/truncate/find -delete/git rm/reset --hard` 删 | **opaque / 看不透**：`python -c`、`sh -c`、`xargs`、`find -exec`、`eval`、`base64` 解码、`$(...)`、脚本里的 `exec/subprocess`…（I1–I3：任何档位都拒） |
+| 解释器跑**脚本文件**：`python x.py`、`node x.js`、`bun`、`ruby`、`java`、`go`…（脚本**内容**再按 `apis` 白名单判） | **不在白名单的命令**：`curl`（不带 `-o`）、`ssh`、`nc`、`awk`、`docker`… |
+| `git add/commit/merge/checkout/stash`（不含 `push`）；`npm/bun/pip install`（不含 uninstall/remove） | **deep commands** 没进 `deep_command_allowlist` 时：`make`、`npm run`、`docker`… |
+| 文件工具：`read_files` / `editor` / `apply_patch`（删文件需 delete 档，见 `ruleAllowsDelete`） | **沙盒外的路径**：命令里提到沙盒外路径时，那一份按沙盒外的组判（通常是 `read_only`/`no_read` 的兜底组） |
+
+所以一份典型的「sandbox = 工作区」策略（沙盒内零弹窗，沙盒外默认 ask）：
+
+```jsonc
+{
+  "version": 4,
+  "defaults": { "decision": "ask", "unanalyzable": "ask" },
+  "allow_auto_approve": true,
+  "paths": [
+    { "id": "secret",  "path": ["~/.ssh/**", "**/.env", "**/*.pem"], "level": "no_read" },
+    { "id": "sandbox", "path": ["~/Documents/cline_policy", "~/Documents/cline_policy/**"], "level": "delete" },
+    { "id": "machine", "path": "*", "level": "read_only" }   // 沙盒外：只读兜底（或改成 no_read 更严）
+  ]
+}
+```
+
+这样 `ls/cat/rm/mv/cp/mkdir/chmod/tar/python x.py/node x.mjs/sh s.sh/bun test/npm install/git add` 全部 **allow**（`test/level-semantics.test.ts` ⑥ 逐条锁住），而 `cat ~/.ssh/id_rsa`、`python3 -c`、`curl https://…`、`cp a.txt ~/x` 仍 **deny**。
+
+> 想让「沙盒内**任意**命令」放行（连 `curl`/`awk`/`ssh` 也放）：定义一个自定义档位，用**正则** `/^/` 当兜底（注意 `"*"` 在档位白名单里表示"不限→空清单"，**不是**通配符！）：
 >
-> 另：`python3 foo.py` / `node foo.mjs` 这种**相对裸脚本名**不产生命令路径（不是 `path` subject），
-> 「按路径分组的规则」匹配不上命令主体 —— 所以兜底组 `path:"*"` 是必须的，否则会落到 `defaults.decision`（默认 ask）。
+> ```jsonc
+> "levels": {
+>   "sandbox": {
+>     "shell_commands": { "allow": ["/^/"] },          // 任意命令（正则匹配整条命令行）
+>     "cline_tools":    { "allow": ["*"] },            // 任意工具（glob）
+>     "apis":           { "allowKinds": ["read", "write", "delete"] }
+>   }
+> }
+> // paths: [{ "id": "sandbox", "path": ["~/Documents/cline_policy", "…/**"], "level": "sandbox" }]
+> ```
+>
+> **但** `python -c` / `sh -c` / `xargs` / `find -exec` / 脚本里的 `exec`·`subprocess` 仍是硬拒（档位不变量，防止动态拼路径逃出沙盒）；命令里带沙盒外路径的那一份仍按外部组判。真正的「完全自由」只能上 OS 层沙箱（容器/seatbelt）。
 
 四个维度之间是 AND；数组内部是 OR（任一 pattern 命中即可）。同一规则里写 `path` + `command` 表示“**这条命令**碰到了**这些路径**”才命中，例如：
 
@@ -750,7 +791,7 @@ tail -f ~/.cline/permission-audit.jsonl
 ```bash
 cd ~/cline-permission-guard
 
-# 1) 单测（429 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
+# 1) 单测（433 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
 bun test
 bun test test/paths.test.ts          # 只看 path 相关
 bun test test/extract-paths.test.ts  # 只看各工具的路径抽取
@@ -828,7 +869,7 @@ cline-permission-guard/
     ├── agent-team.test.ts           # agent team：teammate 判定 / 审计归属 / team_* 入参（8 例）
     ├── channel-parity.test.ts       # 通道等价性：run_commands ⇄ start_background_command（6 例 / 41 命令 × 3 策略）
     ├── readonly-path.test.ts        # 单文件只读策略：v3 与 v4 两种写法（10 例）
-    ├── level-semantics.test.ts      # 档位语义：别名 / truncate 归写 / 跨档位脚本 / 多路径命令（18 例）
+    ├── level-semantics.test.ts      # 档位语义：别名 / truncate 归写 / 跨档位脚本 / 多路径命令 / sandbox（21 例）
     ├── levels.test.ts               # 四档定义 + 阶梯/覆盖
     ├── levels-coverage.test.ts      # 档位覆盖率（命令/API/工具语料）+ example 同步
     ├── engine.test.ts               # shell 词法/语义
