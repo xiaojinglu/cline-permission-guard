@@ -504,3 +504,45 @@ describe("⑦ 重命名/移动算 delete 权限", () => {
 		}
 	});
 });
+
+/**
+ * ⑧ read_only 档不放解释器（python/node/...）→ 想写脚本读文件怎么办：
+ *    “执行体”（脚本所在目录）决定能不能跑解释器；“被读写的数据”各自按自己的档位判。
+ */
+describe("⑧ read_only 档不跑解释器：脚本放可写/沙盒目录即可读只读文件", () => {
+	test("脚本在 delete 档目录（DL）里读 RO 的文件 → allow；写 RO → deny", () => {
+		writeFileSync(
+			join(DL, "read_ro.py"),
+			`print(open("${join(RO, "a.txt")}").read())\n`,
+			"utf8",
+		);
+		writeFileSync(
+			join(DL, "write_ro.py"),
+			`open("${join(RO, "a.txt")}", "w").write("x")\n`,
+			"utf8",
+		);
+		expect(evaluate("run_commands", `cd ${DL} && python3 read_ro.py`).decision).toBe("allow");
+		const write = evaluate("run_commands", `cd ${DL} && python3 write_ro.py`);
+		expect(write.decision).toBe("deny");
+		expect(write.reason ?? "").toContain("read_only");
+	});
+
+	test("cwd 在 RO 也行：只要脚本文件本身在可写档（绝对路径）", () => {
+		expect(
+			evaluate("run_commands", `python3 ${join(DL, "read_ro.py")}`).decision,
+		).toBe("allow");
+	});
+
+	test("脚本自己落在 read_only 目录里 → 拒（read_only 不放解释器）", () => {
+		writeFileSync(
+			join(RO, "local.py"),
+			`print(open("${join(RO, "a.txt")}").read())\n`,
+			"utf8",
+		);
+		const result = evaluate("run_commands", `cd ${RO} && python3 local.py`);
+		expect(result.decision).toBe("deny");
+		// 命令级拦在 ro 组自己的 shell 白名单（ruleId 以 ro.shell 开头，说明是 ro 档在管）
+		expect(result.ruleId ?? "").toMatch(/^ro\.shell/);
+		expect(result.perSubject?.[0]?.subject?.program).toBe("python3");
+	});
+});
