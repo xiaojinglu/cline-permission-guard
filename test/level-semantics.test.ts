@@ -546,3 +546,168 @@ describe("⑧ read_only 档不跑解释器：脚本放可写/沙盒目录即可�
 		expect(result.perSubject?.[0]?.subject?.program).toBe("python3");
 	});
 });
+
+/**
+ * ⑨ ask_approve：path 组显式写 "ask_approve": true 时，该组的 deny 降级为 ask
+ *    （权限升级的口子，默认不开 = deny）。
+ */
+describe("⑨ ask_approve：path 组的 deny 降级为 ask（默认仍是 deny）", () => {
+	const AWN = join(workspace, "awn"); // write_no_delete + ask_approve
+	const ARO = join(workspace, "aro"); // read_only + ask_approve
+	const ADL = join(workspace, "adl"); // delete（对照）
+	const CUST = join(workspace, "cust"); // custom + ask_approve
+	const ASK_POLICY_FILE = join(workspace, ".cline/ask-policy.json");
+	for (const dir of [AWN, ARO, ADL, CUST]) {
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "a.txt"), "a", "utf8");
+	}
+	writeFileSync(join(workspace, "ask-root.txt"), "r", "utf8");
+	writeFileSync(
+		join(ARO, "local.py"),
+		`print(open("${join(ARO, "a.txt")}").read())\n`,
+		"utf8",
+	);
+
+	const ASK_POLICY = {
+		version: 4,
+		defaults: { decision: "allow", unanalyzable: "ask" },
+		allow_auto_approve: true,
+		paths: [
+			{ id: "awn", path: [`${AWN}`, `${AWN}/**`], level: "write_no_delete", ask_approve: true },
+			{ id: "aro", path: [`${ARO}`, `${ARO}/**`], level: "read_only", ask_approve: true },
+			{ id: "adl", path: [`${ADL}/**`], level: "delete" },
+			{
+				id: "cust",
+				path: [`${CUST}/**`],
+				level: "custom",
+				ask_approve: true,
+				shell_commands: [{ match: "*", decision: "deny" }],
+				cline_tools: [{ match: "*", decision: "deny" }],
+			},
+			{ id: "machine", path: "*", level: "write_no_delete" },
+		],
+	};
+
+	function evaluateAsk(
+		toolName: string,
+		input: unknown,
+		cwd: string = workspace,
+		extra: Record<string, unknown> = {},
+	) {
+		writeFileSync(
+			ASK_POLICY_FILE,
+			JSON.stringify({ ...ASK_POLICY, ...extra }),
+			"utf8",
+		);
+		const guard = new PermissionGuard({
+			workspaceRoot: workspace,
+			home: workspace,
+			env,
+			configPaths: [{ path: ASK_POLICY_FILE, sourceRank: 100 }],
+		});
+		return guard.evaluate({ toolName, input, cwd }).result;
+	}
+
+	test("符合权限照旧 allow；没写 ask_approve 的组删仍 deny（默认不变）", () => {
+		expect(
+			evaluateAsk("editor", { path: join(AWN, "a.txt"), new_text: "x" }).decision,
+		).toBe("allow");
+		expect(
+			evaluateAsk("read_files", { files: [{ path: join(AWN, "a.txt") }] }).decision,
+		).toBe("allow");
+		expect(evaluateAsk("run_commands", `rm ${join(ADL, "a.txt")}`).decision).toBe(
+			"allow",
+		);
+		// machine（write_no_delete，无 ask_approve）：删 → 仍 deny
+		const rm = evaluateAsk("run_commands", `rm ${join(workspace, "ask-root.txt")}`);
+		expect(rm.decision).toBe("deny");
+		expect(rm.ruleId ?? "").toMatch(/^machine\.shell/);
+	});
+
+	test("write_no_delete + ask_approve：rm/mv 变 ask，写仍 allow", () => {
+		const rm = evaluateAsk("run_commands", `rm ${join(AWN, "a.txt")}`);
+		expect(rm.decision).toBe("ask");
+		expect(rm.ruleId).toBe("awn.shell[1]");
+		const mv = evaluateAsk(
+			"run_commands",
+			`mv ${join(AWN, "a.txt")} ${join(AWN, "b.txt")}`,
+		);
+		expect(mv.decision).toBe("ask");
+	});
+
+	test("apply_patch Delete/Move：ask_approve 组 → ask；普通 write_no_delete 组 → deny", () => {
+		const patch = (body: string) =>
+			evaluateAsk("apply_patch", {
+				input: `*** Begin Patch\n${body}\n*** End Patch`,
+			});
+		const del = patch(`*** Delete File: ${join(AWN, "a.txt")}`);
+		expect(del.decision).toBe("ask");
+		expect(del.ruleId).toBe("patch-needs-delete-level");
+		const move = patch(
+			`*** Update File: ${join(AWN, "a.txt")}\n*** Move to: ${join(AWN, "m.txt")}`,
+		);
+		expect(move.decision).toBe("ask");
+		const plain = patch(`*** Delete File: ${join(workspace, "ask-root.txt")}`);
+		expect(plain.decision).toBe("deny");
+	});
+
+	test("脚本 API 违规 → ask（os.remove awn 文件）；写 awn → allow", () => {
+		writeFileSync(
+			join(workspace, "ask_del_awn.py"),
+			`import os\nos.remove("${join(AWN, "a.txt")}")\n`,
+			"utf8",
+		);
+		writeFileSync(
+			join(workspace, "ask_write_awn.py"),
+			`open("${join(AWN, "a.txt")}", "w").write("x")\n`,
+			"utf8",
+		);
+		const del = evaluateAsk("run_commands", "python3 ask_del_awn.py");
+		expect(del.decision).toBe("ask");
+		expect(del.ruleId ?? "").toMatch(/\.api$/);
+		expect(evaluateAsk("run_commands", "python3 ask_write_awn.py").decision).toBe(
+			"allow",
+		);
+	});
+
+	test("opaque（python -c）在 ask_approve 组内 → ask（I3 的显式出口）", () => {
+		const result = evaluateAsk("run_commands", "python3 -c 'print(1)'", AWN);
+		expect(result.decision).toBe("ask");
+		expect(result.reason ?? "").toContain("ask_approve");
+	});
+
+	test("read_only + ask_approve：解释器 / 写操作被拒时变 ask", () => {
+		const py = evaluateAsk("run_commands", "python3 local.py", ARO);
+		expect(py.decision).toBe("ask");
+		expect(py.ruleId).toBe("aro.shell[1]");
+		expect(
+			evaluateAsk("editor", { path: join(ARO, "a.txt"), new_text: "x" }).decision,
+		).toBe("ask");
+	});
+
+	test("mixed：ask_approve 组 + 没开的组同时命中 → 仍 deny（ask 不能穿透别的组）", () => {
+		const result = evaluateAsk(
+			"run_commands",
+			`rm ${join(AWN, "a.txt")} ${join(workspace, "ask-root.txt")}`,
+		);
+		expect(result.decision).toBe("deny");
+	});
+
+	test("custom 组 + ask_approve：它的 deny 条目变 ask", () => {
+		expect(
+			evaluateAsk("run_commands", `cat ${join(CUST, "a.txt")}`).decision,
+		).toBe("ask");
+		expect(
+			evaluateAsk("editor", { path: join(CUST, "x.txt"), new_text: "x" }).decision,
+		).toBe("ask");
+	});
+
+	test("deep-command（全局开关拒）在 ask_approve 组内 → ask；普通组 → deny", () => {
+		const extra = { deny_deep_commands: true };
+		const inAsk = evaluateAsk("run_commands", "npm install", AWN, extra);
+		expect(inAsk.decision).toBe("ask");
+		expect(inAsk.ruleId).toBe("deep-command");
+		const outside = evaluateAsk("run_commands", "npm install", workspace, extra);
+		expect(outside.decision).toBe("deny");
+	});
+});

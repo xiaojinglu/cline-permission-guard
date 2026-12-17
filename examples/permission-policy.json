@@ -709,6 +709,7 @@
 	"// ▸ paths[].path": "路径或 glob（支持 ~）；\"*\" = 不限路径；数组 = 任一命中。",
 	"// ▸ paths[].level": "no_read | read_only | write_no_delete | delete | custom。与内联 shell_commands/cline_tools 互斥。",
 	"// ▸ paths[].id / user / reason": "id 只给审计和报错用；user 限定这条规则对谁生效（email / distinctId / 组织 id / OS 用户，\"*\" = 任何人）；reason 会出现在 deny 提示里。",
+	"// ▸ paths[].ask_approve": "默认不写 = deny。写 true：该组的 deny 改成 ask（权限升级的唯一口子；例如 write_no_delete + ask_approve → 写仍 allow，删/移时弹审批）。",
 	"paths": [
 		{
 			"// ▸ 只读私钥": "读/stat 放行，改/删/复制一律 deny",
@@ -721,9 +722,10 @@
 			"level": "no_read"
 		},
 		{
-			"// ▸ 策略文件": "可读可编辑，但不可删/移（write_no_delete = 可写不可删）",
+			"// ▸ 策略文件": "可读可编辑；删/移默认拒 → ask_approve=true 后改为弹审批（升级口子演示；不写 = deny）",
 			"path": "~/.cline/permission-policy.json",
-			"level": "write_no_delete"
+			"level": "write_no_delete",
+			"ask_approve": true
 		},
 		{
 			"// ▸ 自己的项目": "全放行（含删除）",

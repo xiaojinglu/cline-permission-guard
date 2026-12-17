@@ -12,12 +12,27 @@
 
 | # | 不变量 | 原因 |
 |---|---|---|
-| I1 | 四个内置档位**只产出 allow / deny**，永不 ask | `ask` + 用户同意 = 权限扩增，档位保证失效 |
+| I1 | 四个内置档位**默认只产出 allow / deny**，永不 ask；唯一显式口子：path 组写 `"ask_approve": true`（默认关，该组的 deny 降级为 ask） | `ask` + 用户同意 = 权限扩增，档位保证失效 |
 | I2 | 档位是**全覆盖**的：没列进 allow 的一律 deny（fail-closed） | 否则会掉到 `defaults.decision`，等于留后门 |
-| I3 | `unanalyzable` 在同一档位内也强制 deny | 同上：不能从"看不见"变成"问一下→放行" |
+| I3 | `unanalyzable` 在同一档位内也强制 deny（该组 `ask_approve: true` 时降为 ask） | 同上：不能从"看不见"变成"问一下→放行" |
 | I4 | **`write` 不含 `delete`**：四档是严格阶梯，`rm`/`mv`/`truncate`/`shred` 只在 `delete` 档 | 用户确认："可写"= `write_no_delete` |
 
-`ask` 只允许出现在 **custom 档** 和**全局 defaults**（未命中的调用），且必须显式写。
+`ask` 只允许出现在 **custom 档**、**全局 defaults**（未命中的调用）和 **path 组的 `ask_approve: true`**（v4.1 新增，默认关），且必须显式写。
+
+### v4.1：`paths[].ask_approve`（把 deny 改成 ask 的口子）
+
+- 配置：`paths[]` 组条目上多一个可选字段 `"ask_approve": true`（布尔；默认不写 = deny；写成别的类型 → 加载期报错）。
+- 语义：**该组**产生的 deny 降级为 ask（Cline 弹审批）；不涉及该组的 deny 不受影响；
+  同时命中"开了的组"和"没开的组" → 仍 deny（`deny > ask > allow`，ask 不能穿透别的组）。
+- 覆盖范围（该次调用涉及该组时）：该组 shell/tool 规律拒绝；guard 层违规
+  `<level>.api` / `<level>.redirect` / `deep-command` / `uninspectable` / `unscanned-binary` /
+  `unlisted-script` / `script-*`；`apply_patch` Delete/Move 与 `deleteLogs` 的
+  `patch-needs-delete-level`（仅当所有冒犯路径都属该组）；档位内 `unanalyzable`（I3 出口）。
+- 实现：`normalizePathGroups` 把 `askApprove: true` 挂到该组展开出的每条规则；`decide()` 里
+  `hit.decision === "deny" && hit.askApprove` → `ask`，`Violation.askApprove` 的 deny 同样先转 ask 再参与
+  "最严胜出"；`guard.ts` 判断本次调用是否涉及 `ask_approve` 组（路径 / 命令主体 / 脚本内容提到的路径）。
+- 原因：用户要求保留"默认 deny"的同时开一个**显式、按组**的升级口子（如 `write_no_delete + ask_approve`：
+  写仍 allow，删/移时弹审批而不是直接拒）。
 
 ---
 

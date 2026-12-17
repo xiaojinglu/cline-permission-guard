@@ -184,6 +184,14 @@ function ruleAllowsDelete(policy: Policy, ruleId?: string): boolean {
 	return policy.levelAllowsDelete?.[rule.level] ?? false;
 }
 
+/** 该规则是否来自 `ask_approve: true` 的 path 组（deny → ask 的口子）。 */
+function ruleAskApprove(policy: Policy, ruleId?: string): boolean {
+	if (!ruleId) {
+		return false;
+	}
+	return policy.rules.find((entry) => entry.id === ruleId)?.askApprove === true;
+}
+
 
 /**
  * The policy engine facade shared by the SDK plugin and the file-based hook.
@@ -239,6 +247,8 @@ export class PermissionGuard {
 
 		// ── Phase 2：先看这次调用直接碰到的路径命中哪些档位（决定脚本内容怎么判）──
 		const levelsInPlay = new Set<string>();
+		/** 本次调用是否涉及开了 `ask_approve: true` 的 path 组（deny → ask 的口子）。 */
+		let askApproveInPlay = false;
 		/** 某个路径命中的档位（顺带记进 levelsInPlay）。 */
 		const levelOfPath = (path: string): string | undefined => {
 			const subject: Subject = {
@@ -261,6 +271,9 @@ export class PermissionGuard {
 				}
 				if (rule.level) {
 					levelsInPlay.add(rule.level);
+					if (rule.askApprove === true) {
+						askApproveInPlay = true;
+					}
 					return rule.level;
 				}
 				return undefined;
@@ -270,6 +283,34 @@ export class PermissionGuard {
 		for (const subject of extraction.subjects) {
 			if (subject.kind === "path") {
 				levelOfPath(subject.realPath || subject.path);
+			}
+		}
+		// 命令主体：命中的规则 / 它带的路径只要落在 ask_approve 组里，就算开了口子。
+		for (const subject of extraction.subjects) {
+			if (subject.kind !== "command") {
+				continue;
+			}
+			const identity = this.options.identity ?? {};
+			const hit = policy.rules.find((rule) =>
+				ruleMatches(rule, subject, options.toolName, identity, caseInsensitive),
+			);
+			if (hit?.askApprove === true) {
+				askApproveInPlay = true;
+			}
+			for (const entry of subject.paths) {
+				const path = entry.realPath || entry.path;
+				const pathSubject: Subject = {
+					kind: "path",
+					path,
+					realPath: path,
+					origin: "ask",
+				};
+				const pathHit = policy.rules.find((rule) =>
+					ruleMatches(rule, pathSubject, options.toolName, identity, caseInsensitive),
+				);
+				if (pathHit?.askApprove === true) {
+					askApproveInPlay = true;
+				}
 			}
 		}
 		let strictestLevel = strictestOf(policy, levelsInPlay);
@@ -611,6 +652,16 @@ export class PermissionGuard {
 			}
 		}
 
+		// ask_approve：本次调用涉及开了口子的组 → guard 层产生的 deny 违规降级为 ask。
+		// 没开的组的 deny 由 decide 里的 per-subject 规则命中产生，不受影响（仍 deny）。
+		if (askApproveInPlay) {
+			for (const violation of violations) {
+				if (violation.decision === "deny") {
+					violation.askApprove = true;
+				}
+			}
+		}
+
 		let result = decide({
 			toolName: options.toolName,
 			subjects: extraction.subjects,
@@ -626,17 +677,22 @@ export class PermissionGuard {
 			options.toolName === "apply_patch" &&
 			/\*\*\*\s*(?:Delete File|Move to)\s*:/.test(patchTextOf(options.input))
 		) {
-			const offending = result.perSubject.some(
+			const offending = result.perSubject.filter(
 				(entry) =>
 					entry.subject.kind === "path" &&
 					!ruleAllowsDelete(policy, entry.ruleId),
 			);
-			if (offending) {
+			if (offending.length > 0) {
+				// 只有「所有冒犯的路径」都来自 ask_approve 组才降级为 ask（混合 → 仍 deny）。
+				const askable = offending.every((entry) =>
+					ruleAskApprove(policy, entry.ruleId),
+				);
 				violations.push({
 					decision: "deny",
 					ruleId: "patch-needs-delete-level",
 					reason:
 						"apply_patch 的 Delete File / Move to 需要「可删」档位（delete），当前档位只能写",
+					...(askable ? { askApprove: true } : {}),
 				});
 				result = decide({
 					toolName: options.toolName,
@@ -657,18 +713,22 @@ export class PermissionGuard {
 			options.input !== null &&
 			(options.input as Record<string, unknown>).deleteLogs === true;
 		if (backgroundDelete) {
-			const offending = result.perSubject.some(
+			const offending = result.perSubject.filter(
 				(entry) =>
 					entry.subject.kind === "path" &&
 					entry.subject.origin === "job-delete" &&
 					!ruleAllowsDelete(policy, entry.ruleId),
 			);
-			if (offending) {
+			if (offending.length > 0) {
+				const askable = offending.every((entry) =>
+					ruleAskApprove(policy, entry.ruleId),
+				);
 				violations.push({
 					decision: "deny",
 					ruleId: "background-delete-needs-delete-level",
 					reason:
 						"delete_background_command 的 deleteLogs=true 会删除 job 目录，需要「可删」档位（delete）",
+					...(askable ? { askApprove: true } : {}),
 				});
 				result = decide({
 					toolName: options.toolName,

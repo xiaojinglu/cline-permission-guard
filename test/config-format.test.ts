@@ -305,3 +305,50 @@ describe("path-centric config format", () => {
 		expect(needles).toContain(".pem");
 	});
 });
+
+describe("paths[].ask_approve（v4：deny 降级为 ask 的口子）", () => {
+	const dir = join(workspace, "ask-dir");
+	mkdirSync(dir, { recursive: true });
+
+	test("ask_approve: true 挂在该组展开出的每条规则上；不写 = 没有这个标记", () => {
+		const policy = load({
+			paths: [
+				{ id: "awn", path: `${dir}/**`, level: "write_no_delete", ask_approve: true },
+				{ id: "plain", path: `${dir}/**`, level: "write_no_delete" },
+			],
+		});
+		expect(policy.errors).toEqual([]);
+		const awn = policy.rules.filter((rule) => rule.id.startsWith("awn."));
+		const plain = policy.rules.filter((rule) => rule.id.startsWith("plain."));
+		expect(awn.length).toBe(4); // shell[0] allow + shell[1] deny + tool[0] allow + tool[1] deny
+		expect(awn.every((rule) => rule.askApprove === true)).toBe(true);
+		expect(plain.every((rule) => rule.askApprove === undefined)).toBe(true);
+	});
+
+	test("custom 组的 ask_approve 同样生效（挂在它的每条内联规则上）", () => {
+		const policy = load({
+			paths: [
+				{
+					id: "cust",
+					path: `${dir}/**`,
+					level: "custom",
+					ask_approve: true,
+					shell_commands: [{ match: "*", decision: "deny" }],
+					cline_tools: [{ match: "*", decision: "deny" }],
+				},
+			],
+		});
+		expect(policy.errors).toEqual([]);
+		expect(policy.rules.length).toBe(2);
+		expect(policy.rules.every((rule) => rule.askApprove === true)).toBe(true);
+	});
+
+	test("ask_approve 不是布尔 → 配置报错（不静默吞掉）", () => {
+		const policy = load({
+			paths: [
+				{ id: "bad", path: `${dir}/**`, level: "write_no_delete", ask_approve: "yes" },
+			],
+		});
+		expect(policy.errors.some((error) => error.includes("ask_approve"))).toBe(true);
+	});
+});

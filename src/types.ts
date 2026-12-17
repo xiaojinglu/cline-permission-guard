@@ -40,6 +40,11 @@ export interface Rule {
 	subjectKind?: "path" | "command";
 	/** 这条规则来自哪个档位（v4 档位制；`undefined` = v3 内联规则 / custom）。 */
 	level?: string;
+	/**
+	 * v4 `paths[]` 组的 `ask_approve: true`：命中该组规则且结果是 deny 时改成 ask
+	 * （权限升级的唯一口子；不写 = 默认 deny）。
+	 */
+	askApprove?: boolean;
 	/** Higher wins. Ties are broken by source (project config beats global) then by order. */
 	priority?: number;
 	/** Human readable reason, shown to the model when the rule denies. */
@@ -69,7 +74,8 @@ export interface AuditConfig {
 }
 
 /**
- * v4「档位」定义：只描述"允许什么"，不允许写 decision（I1：四档只产出 allow/deny）。
+ * v4「档位」定义：只描述"允许什么"，不允许写 decision（I1：四档默认只产出 allow/deny；
+ * 组级 `"ask_approve": true` 见 Rule.askApprove，默认关）。
  * 展开时自动补一层 `match: "*" → deny`（I2：全覆盖）。
  */
 /** 脚本里一个文件操作属于哪一类（档位据此放行）。 */

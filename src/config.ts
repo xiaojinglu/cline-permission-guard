@@ -258,7 +258,7 @@ function mergeLevels(
 		const record = value as Record<string, unknown>;
 		if ("decision" in record || "ask" in record) {
 			errors.push(
-				`${file.path}: levels.${name} 不能写 decision / ask —— 四档只产出 allow/deny（要 ask 请用 level: "custom"）`,
+				`${file.path}: levels.${name} 不能写 decision / ask —— 四档只产出 allow/deny（要 ask 请在 path 组上写 "ask_approve": true，或用 level: "custom"）`,
 			);
 			continue;
 		}
@@ -384,6 +384,17 @@ export function normalizePathGroups(
 			typeof group.id === "string" && group.id.length > 0
 				? group.id
 				: `path#${groupIndex}`;
+		// ask_approve：默认不写 = deny；写 true 才把该组的 deny 降级为 ask。
+		const rawAskApprove = group.ask_approve;
+		if (rawAskApprove !== undefined && typeof rawAskApprove !== "boolean") {
+			errors.push(
+				`${file.path}: ${groupId} 的 ask_approve 必须是 true / false（收到 ${JSON.stringify(rawAskApprove)}）`,
+			);
+			return;
+		}
+		const askApprove = rawAskApprove === true;
+		/** 把 ask_approve 挂到该组展开出的每条规则上（deny 降级具有归因用）。 */
+		const askFlag = askApprove ? { askApprove: true } : {};
 		const rawPaths = toArray(group.path ?? group.paths ?? ANY);
 		const anyPath = !rawPaths || rawPaths.includes(ANY);
 		const pathPatterns = anyPath
@@ -432,6 +443,7 @@ export function normalizePathGroups(
 						tools: kind === "tool" ? [...allow] : undefined,
 						subjectKind: kind === "shell" ? "command" : "path",
 						level: levelKey,
+						...askFlag,
 						priority: PATH_GROUP_BASE_PRIORITY - cursor,
 						description,
 						sourceRank: file.sourceRank,
@@ -447,6 +459,7 @@ export function normalizePathGroups(
 					path: pathPatterns,
 					subjectKind: kind === "shell" ? "command" : "path",
 					level: levelKey,
+					...askFlag,
 					priority: PATH_GROUP_BASE_PRIORITY - cursor,
 					reason,
 					description,
@@ -540,6 +553,7 @@ export function normalizePathGroups(
 				tools: toolNames,
 				subjectKind:
 					kind === "shell" ? "command" : kind === "tool" ? "path" : undefined,
+				...askFlag,
 				// File order is the evaluation order.
 				priority: PATH_GROUP_BASE_PRIORITY - cursor,
 				reason: typeof entry.reason === "string" ? entry.reason : undefined,

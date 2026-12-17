@@ -2,7 +2,8 @@
  * v4「档位制」的内置档位定义。
  *
  * 不变量（见 DESIGN-v4-levels.md）：
- *   I1 四档只产出 allow/deny，永不 ask（ask 只能写在 custom 组里）
+ *   I1 四档默认只产出 allow/deny，永不 ask；唯一口子：path 组写 `"ask_approve": true`
+ *      （默认关）把该组的 deny 降级为 ask；`levels` 定义里仍不许写 ask
  *   I2 档位全覆盖：没进 allow 的一律 deny（展开时自动补兜底 deny）
  *   I3 档位内的 unanalyzable 强制 deny
  *   I4 `write_no_delete` 不含 delete

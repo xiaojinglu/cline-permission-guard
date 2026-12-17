@@ -25,6 +25,8 @@ export interface Violation {
 	decision: Decision;
 	reason: string;
 	ruleId?: string;
+	/** 来自开了 `ask_approve: true` 的 path 组：deny 时降级为 ask。 */
+	askApprove?: boolean;
 }
 
 /**
@@ -386,6 +388,8 @@ export function decide(options: DecideOptions): DecisionResult {
 	const perSubject: SubjectDecision[] = [];
 	/** 本次调用命中的规则是否来自某档位（v4：档位内 unanalyzable 强制 deny）。 */
 	let matchedLevel: string | undefined;
+	/** 命中的档位规则是否来自 `ask_approve: true` 的组（deny 降级为 ask 的口子）。 */
+	let matchedAskApprove = false;
 
 	for (const unit of units) {
 		const hits: Array<Rule | undefined> = [];
@@ -404,7 +408,16 @@ export function decide(options: DecideOptions): DecisionResult {
 			const hit = hits[index];
 			if (hit?.level) {
 				matchedLevel ??= hit.level;
+				if (hit.askApprove === true) {
+					matchedAskApprove = true;
+				}
 			}
+			// ask_approve：该组的 deny 降级为 ask（默认没有这个标记 → 保持 deny）。
+			const hitDecision: Decision | undefined = hit
+				? hit.decision === "deny" && hit.askApprove === true
+					? "ask"
+					: hit.decision
+				: undefined;
 			// The implicit tool subject is neutral when we already evaluated the
 			// concrete paths/commands, otherwise it carries the default decision.
 			const fallback: Decision =
@@ -415,7 +428,7 @@ export function decide(options: DecideOptions): DecisionResult {
 						: policy.defaults.decision;
 			perSubject.push({
 				subject,
-				decision: hit?.decision ?? fallback,
+				decision: hitDecision ?? fallback,
 				ruleId: hit?.id,
 				reason: hit?.reason,
 			});
@@ -428,9 +441,12 @@ export function decide(options: DecideOptions): DecisionResult {
 	}
 
 	const opaque = options.opaque ?? [];
-	// I3：档位内不允许用 ask 穿透 —— 看不透的输入在档位里一律 deny。
+	// I3：档位内不允许用 ask 穿透 —— 看不透的输入在档位里一律 deny；
+	// 唯一例外：该组显式开了 `ask_approve: true`（用户自己选的升级口子）。
 	const unanalyzableDecision: Decision = matchedLevel
-		? "deny"
+		? matchedAskApprove
+			? "ask"
+			: "deny"
 		: policy.defaults.unanalyzable;
 	if (opaque.length > 0) {
 		decision = stricter(decision, unanalyzableDecision);
@@ -438,9 +454,14 @@ export function decide(options: DecideOptions): DecisionResult {
 
 	// Content-level findings (script scan / uninspectable execution) are hard
 	// constraints: they can only make the decision stricter, never looser.
-	const violations = [...(options.violations ?? [])].sort(
-		(a, b) => DECISION_RANK[b.decision] - DECISION_RANK[a.decision],
-	);
+	// `askApprove` 的违规（来自 ask_approve 组）把 deny 降级为 ask 后再排序。
+	const violations = [...(options.violations ?? [])]
+		.map((entry): Violation =>
+			entry.decision === "deny" && entry.askApprove === true
+				? { ...entry, decision: "ask" }
+				: entry,
+		)
+		.sort((a, b) => DECISION_RANK[b.decision] - DECISION_RANK[a.decision]);
 	const forced = violations[0];
 	if (forced) {
 		decision = stricter(decision, forced.decision);
@@ -459,7 +480,7 @@ export function decide(options: DecideOptions): DecisionResult {
 	}
 	if (opaque.length > 0 && unanalyzableDecision === decision) {
 		reasons.push(
-			`unanalyzable input (${opaque.join("; ")})${matchedLevel ? ` — 档位 ${matchedLevel} 内强制 deny` : ""}`,
+			`unanalyzable input (${opaque.join("; ")})${matchedLevel ? (unanalyzableDecision === "ask" ? ` — 档位 ${matchedLevel} 内按 ask_approve 降级为 ask` : ` — 档位 ${matchedLevel} 内强制 deny`) : ""}`,
 		);
 	}
 

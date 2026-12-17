@@ -199,10 +199,22 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 
 | # | 不变量 | 含义 |
 |---|---|---|
-| I1 | 四档**只产出 allow/deny** | `ask` 等于"点一下就把只读变成可写"，档位就没意义了 |
+| I1 | 四档**默认只产出 allow/deny** | `ask` 等于"点一下就把只读变成可写"，档位就没意义了；唯一口子 = path 组显式写 `"ask_approve": true`（默认关） |
 | I2 | 档位**全覆盖** | 没进 allow 的一律 deny，不落到 `defaults.decision` |
-| I3 | 档位内 `unanalyzable` 强制 **deny** | 否则又开了一条"问一下→放行"的后门 |
+| I3 | 档位内 `unanalyzable` 强制 **deny** | 否则又开了一条"问一下→放行"的后门；该组开了 `ask_approve` 则降为 ask |
 | I4 | `write` **不含 delete** | `write_no_delete` = 可写不可删（旧名 `write` 是别名） |
+
+**`ask_approve`（按需把 deny 变成 ask）**：默认不写 = deny。给某个 path 组写 `"ask_approve": true` 后，
+**该组**产生的 deny 会改成 ask（Cline 弹审批，你同意才执行）：
+
+```jsonc
+{ "id": "work-wn", "path": "~/work/**", "level": "write_no_delete", "ask_approve": true }
+// 读/写 → allow（照旧）；rm / mv / apply_patch Delete / 脚本 os.remove → ask（以前是 deny）
+```
+
+覆盖哪些 deny：该组的 shell/tool 规律拒绝、`<level>.api` / `<level>.redirect` / `deep-command` /
+`uninspectable` / `patch-needs-delete-level` 等（只要这次调用涉及该组）以及档位内 `unanalyzable`（I3 出口）。
+**没开的组照旧 deny**：同时碰到两组的调用仍是 deny（`deny > ask > allow`）。`levels` 里仍**不许写 `decision`/`ask`**。
 
 想改某档的清单？覆盖同名档位即可（覆盖=替换，不写全量；**不允许写 `decision`/`ask`**）：
 

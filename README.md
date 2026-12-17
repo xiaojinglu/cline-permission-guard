@@ -267,11 +267,30 @@ team runtime 在创建 delegated agent 时把 `extensions`（= 本插件）透�
 ]
 ```
 
-四条不变量：**四档只产出 allow/deny**（ask 会让"只读"变"可写"）、**档位全覆盖**（未列入即拒）、
-**档位内 `unanalyzable` 强制 deny**、**`write_no_delete` 不含 delete**（旧名 `write` 是别名）。
+四条不变量：**四档默认只产出 allow/deny**（ask 会让"只读"变"可写"；唯一口子见下面的 `ask_approve`，默认关）、
+**档位全覆盖**（未列入即拒）、**档位内 `unanalyzable` 强制 deny**、**`write_no_delete` 不含 delete**（旧名 `write` 是别名）。
 
 > `write_no_delete` 的「删」只指**文件消失**（`rm`/`mv`/`unlink`/`rmdir`/`rename`/`os.remove`/`fs.unlinkSync`…）。
 > **让内容消失不算删**：`truncate -s 0`、`dd of=`、覆盖写、`echo x > f`、`os.truncate`、`fs.truncateSync` 都归「写」→ 放行。
+
+**`ask_approve`（按需把 deny 降级为 ask）**：某个 path 组写 `"ask_approve": true` 后，**该组**产生的
+deny 改成 ask —— Cline 弹审批，你点了才放行（权限升级的口子）。**不写 = 默认 deny**，行为和以前完全一样。
+
+```jsonc
+{ "id": "work-wn", "path": "~/work/**", "level": "write_no_delete", "ask_approve": true }
+// 读/写 → allow（照旧）；rm / mv / apply_patch Delete / 脚本 os.remove → ask（以前是 deny）
+```
+
+| 情形（组都开了 `ask_approve`） | 以前 | 现在 |
+| --- | --- | --- |
+| `read_only` 组里 `python local.py`、写文件 | deny | **ask** |
+| `write_no_delete` 组里 `rm` / `mv` / `apply_patch Delete/Move` / 脚本 `os.remove` | deny | **ask** |
+| `python -c` 等 opaque（档位内 I3 强制 deny） | deny | **ask**（该组开的口子） |
+| 全局开关（`deny_deep_commands`、`<level>.api`、`<level>.redirect`…）在该组内触发 | deny | **ask** |
+| **同时**碰到没开 `ask_approve` 的组（或它的规则拒绝） | deny | **仍 deny**（ask 不能穿透别的组，最严胜出） |
+
+> 实现：`ask_approve` 挂在该组展开出的每条规则 / 违规上（`askApprove`）；`decide()` 里 `deny → ask` 后再按
+> `deny > ask > allow` 合并。`levels` 里的档位定义本身仍然**不许写 `decision`/`ask`**。
 
 档位可覆盖（`levels.read_only.shell_commands.allow` / `levels.read_only.apis.allowKinds`），
 但**不许写 `decision`/`ask`**。Phase 2 起，脚本内容按档位的 `apis` 白名单判（`read`/`write`/`delete` 类别），
@@ -367,6 +386,7 @@ team runtime 在创建 delegated agent 时把 `extensions`（= 本插件）透�
 | `deny_unlisted_scripts` | `bool` | 只允许 `script_allowlist` 里的脚本执行（默认关闭；模型能往可写目录里放脚本，所以它对"主动规避"几乎没有防护价值） |
 | `script_allowlist` | `string[]` | 上一条的白名单（路径 glob）；`deny_unlisted_scripts=false` 时不生效 |
 | `paths[].level` | `string` | 内置档位名（`no_read`/`read_only`/`write_no_delete`/`delete`）或 `custom`；与内联 `shell_commands`/`cline_tools` 互斥 |
+| `paths[].ask_approve` | `bool` | 默认 `false`（deny）。写 `true`：该组的 deny 改成 **ask**（权限升级口子，仅限该组；碰到没开的组仍 deny） |
 | `paths[].id` / `.user` / `.reason` | | `id` 给审计/报错用；`user` 限定这条规则对谁生效（email / distinctId / 组织 / OS 用户，`"*"`=任何人）；`reason` 出现在 deny 提示里 |
 | `levels` | `object` | **覆盖**内置四档的白名单（整体替换，不是合并）；缺的维度继承内置；**不许写 `decision`/`ask`** |
 | `audit.enabled/path/max_field_length` | | JSONL 审计，默认 `~/.cline/permission-audit.jsonl` |
@@ -791,7 +811,7 @@ tail -f ~/.cline/permission-audit.jsonl
 ```bash
 cd ~/cline-permission-guard
 
-# 1) 单测（445 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
+# 1) 单测（457 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
 bun test
 bun test test/paths.test.ts          # 只看 path 相关
 bun test test/extract-paths.test.ts  # 只看各工具的路径抽取
@@ -869,7 +889,7 @@ cline-permission-guard/
     ├── agent-team.test.ts           # agent team：teammate 判定 / 审计归属 / team_* 入参（8 例）
     ├── channel-parity.test.ts       # 通道等价性：run_commands ⇄ start_background_command（6 例 / 41 命令 × 3 策略）
     ├── readonly-path.test.ts        # 单文件只读策略：v3 与 v4 两种写法（10 例）
-    ├── level-semantics.test.ts      # 档位语义：别名 / truncate 归写 / 跨档位脚本 / 多路径命令 / sandbox / 重命名 / read_only 跑脚本（27 例）
+    ├── level-semantics.test.ts      # 档位语义：别名 / truncate 归写 / 跨档位脚本 / 多路径命令 / sandbox / 重命名 / read_only 跑脚本 / ask_approve（36 例）
     ├── levels.test.ts               # 四档定义 + 阶梯/覆盖
     ├── levels-coverage.test.ts      # 档位覆盖率（命令/API/工具语料）+ example 同步
     ├── engine.test.ts               # shell 词法/语义
