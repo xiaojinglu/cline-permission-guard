@@ -256,16 +256,28 @@ team runtime 在创建 delegated agent 时把 `extensions`（= 本插件）透�
 
 ```jsonc
 "paths": [                                     // 顺序 = 优先级（先命中先赢）
-  { "path": "~/.ssh/id_rsa", "level": "read_only" },       // 读放行，改/删/复制全拒
-  { "path": "~/.ssh/**",     "level": "no_read"    },      // 整个目录不可读
-  { "path": "~/.cline/permission-policy.json", "level": "write_no_delete" },  // 可写不可删
-  { "path": "~/work/**",     "level": "delete"    },       // 全放行
-  { "path": "~/.cline/data/plugins/background-shell/jobs/**", "level": "write_no_delete" }, // 插件自己的目录
-  { "path": "**/prod/**", "level": "custom",               // ask 只能走 custom
+  { "id": "test-key",    "path": "~/.ssh/id_rsa",  "description": "测试私钥：只读",       "level": "read_only" },
+  { "id": "ssh-dir",     "path": "~/.ssh/**",      "description": "凭据目录：不可读",     "level": "no_read" },
+  { "id": "policy-file", "path": "~/.cline/permission-policy.json", "level": "write_no_delete",
+    "description": "策略文件：可写不可删；删/移弹审批（ask_approve）", "ask_approve": true },
+  { "id": "my-app",      "path": "~/work/**",      "description": "自己的项目：可删",     "level": "delete" },
+  { "id": "prod",        "path": "**/prod/**",     "level": "custom",      // 整组一律 ask 的老写法；单组降级更推荐 ask_approve
     "shell_commands": [{ "match": "*", "decision": "ask" }] },
-  { "path": "*",             "level": "read_only"  }        // ← 兜底组：必须有
+  { "id": "machine",     "path": "*",              "description": "兜底组（必须有）",     "level": "read_only" }
 ]
 ```
+
+**`paths[]` 组字段**（v4 档位组用；`level: "custom"` 组还要自己写 `shell_commands`/`cline_tools`）：
+
+| 字段 | 类型 | 必填 | 含义 |
+| --- | --- | --- | --- |
+| `id` | `string` | 否 | 组名（默认 `path#<序号>`）。写审计、报错、ruleId 用：`<id>.shell[0\|1]`（shell 允许/拒绝 规则）、`<id>.tool[0\|1]`（文件工具允许/拒绝 规则） |
+| `path` | `string \| string[]` | 是 | 路径或 glob（`~` 展开、相对路径按工作区解析）；数组 = 任一命中；`"*"` = 不限路径（兜底组） |
+| `description` | `string` | 否 | 写给人看的说明/备注，不参与判定 |
+| `level` | `string` | 是 | `no_read` / `read_only` / `write_no_delete` / `delete` / `custom`；前四个是内置档位（语义见上表），`custom` 走内联 `shell_commands` / `cline_tools`；与内联规则互斥（同时写 → 配置报错） |
+| `ask_approve` | `bool` | 否 | **默认 `false`（不写 = deny，行为不变）**。写 `true`：**该组**的 deny 改成 `ask`（Cline 弹审批）。非布尔 → 配置报错。细则见下 |
+| `user` | `string \| string[]` | 否 | 限定这条规则对谁生效（email / distinctId / 组织 id / OS 用户，`"*"` = 任何人） |
+| `reason` | `string` | 否 | 该组规则拒绝时出现在 deny 提示里的原因文案 |
 
 四条不变量：**四档默认只产出 allow/deny**（ask 会让"只读"变"可写"；唯一口子见下面的 `ask_approve`，默认关）、
 **档位全覆盖**（未列入即拒）、**档位内 `unanalyzable` 强制 deny**、**`write_no_delete` 不含 delete**（旧名 `write` 是别名）。
@@ -281,16 +293,19 @@ deny 改成 ask —— Cline 弹审批，你点了才放行（权限升级的口
 // 读/写 → allow（照旧）；rm / mv / apply_patch Delete / 脚本 os.remove → ask（以前是 deny）
 ```
 
-| 情形（组都开了 `ask_approve`） | 以前 | 现在 |
+| 情形（组开了 `ask_approve: true`） | 以前 | 现在 |
 | --- | --- | --- |
 | `read_only` 组里 `python local.py`、写文件 | deny | **ask** |
 | `write_no_delete` 组里 `rm` / `mv` / `apply_patch Delete/Move` / 脚本 `os.remove` | deny | **ask** |
 | `python -c` 等 opaque（档位内 I3 强制 deny） | deny | **ask**（该组开的口子） |
 | 全局开关（`deny_deep_commands`、`<level>.api`、`<level>.redirect`…）在该组内触发 | deny | **ask** |
-| **同时**碰到没开 `ask_approve` 的组（或它的规则拒绝） | deny | **仍 deny**（ask 不能穿透别的组，最严胜出） |
+| 组内本来允许的操作（读/写…） | allow | allow（不变） |
+| **同时**碰到没开 `ask_approve` 的组（或它的规则拒绝） | deny | **仍 deny**（ask 不能穿透别的组，`deny > ask > allow`） |
+| `ask_approve` 写了非布尔值（如 `"yes"`） | — | 配置报错（`on_config_error: deny_all` 时整体 fail-closed） |
 
-> 实现：`ask_approve` 挂在该组展开出的每条规则 / 违规上（`askApprove`）；`decide()` 里 `deny → ask` 后再按
-> `deny > ask > allow` 合并。`levels` 里的档位定义本身仍然**不许写 `decision`/`ask`**。
+> 实现：`ask_approve` 挂在展开出的每条规则 / 违规上（`askApprove`，`<id>.shell[1]`、`<id>.tool[1]`、
+> `<level>.api` 等）；`decide()` 里把带标记的 `deny → ask` 后再按 `deny > ask > allow` 合并。
+> 仅对 `paths[]` 组生效；`levels` 里的档位定义本身仍然**不许写 `decision`/`ask`**；`level: "custom"` 的组也支持 `ask_approve`。
 
 档位可覆盖（`levels.read_only.shell_commands.allow` / `levels.read_only.apis.allowKinds`），
 但**不许写 `decision`/`ask`**。Phase 2 起，脚本内容按档位的 `apis` 白名单判（`read`/`write`/`delete` 类别），
@@ -385,9 +400,12 @@ deny 改成 ask —— Cline 弹审批，你点了才放行（权限升级的口
 | `scan_ignore` | `string[]` | 不参与内容扫描的文件（如自带危险字符串的测试脚本）**——每一项都是一个洞，尽量只列具体文件** |
 | `deny_unlisted_scripts` | `bool` | 只允许 `script_allowlist` 里的脚本执行（默认关闭；模型能往可写目录里放脚本，所以它对"主动规避"几乎没有防护价值） |
 | `script_allowlist` | `string[]` | 上一条的白名单（路径 glob）；`deny_unlisted_scripts=false` 时不生效 |
+| `paths[].id` | `string` | 组名（默认 `path#<序号>`）；审计 / ruleId 前缀（`<id>.shell[0\|1]`、`<id>.tool[0\|1]`） |
+| `paths[].path` | `string\|string[]` | 路径或 glob（`~` 展开）；数组 = 任一命中；`"*"` = 不限路径 |
+| `paths[].description` | `string` | 给人看的备注，不参与判定 |
 | `paths[].level` | `string` | 内置档位名（`no_read`/`read_only`/`write_no_delete`/`delete`）或 `custom`；与内联 `shell_commands`/`cline_tools` 互斥 |
-| `paths[].ask_approve` | `bool` | 默认 `false`（deny）。写 `true`：该组的 deny 改成 **ask**（权限升级口子，仅限该组；碰到没开的组仍 deny） |
-| `paths[].id` / `.user` / `.reason` | | `id` 给审计/报错用；`user` 限定这条规则对谁生效（email / distinctId / 组织 / OS 用户，`"*"`=任何人）；`reason` 出现在 deny 提示里 |
+| `paths[].ask_approve` | `bool` | 默认 `false`（不写 = deny，行为不变）。写 `true`：**该组**的 deny 改成 **ask**（Cline 弹审批；碰到没开的组仍 deny；非布尔 → 配置报错）。细则见上面「v4 档位制」 |
+| `paths[].user` / `.reason` | | `user` 限定这条规则对谁生效（email / distinctId / 组织 / OS 用户，`"*"`=任何人）；`reason` 出现在 deny 提示里 |
 | `levels` | `object` | **覆盖**内置四档的白名单（整体替换，不是合并）；缺的维度继承内置；**不许写 `decision`/`ask`** |
 | `audit.enabled/path/max_field_length` | | JSONL 审计，默认 `~/.cline/permission-audit.jsonl` |
 

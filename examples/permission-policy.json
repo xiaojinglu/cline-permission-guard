@@ -1,8 +1,8 @@
 {
 	"// ▸ 图例": "本文件里所有以 \"// ▸\" 开头的键都是注释（引擎忽略，不影响行为）；真正生效的键不带这个前缀。注释紧贴在它解释的键上方。",
 	"// ▸ 这是什么": "v4 档位制示例（推荐抄这份）。path 只写档位名，命令/工具/API 清单集中在 levels 里。",
-	"// ▸ 四档语义": "no_read(不可读) ⊂ read_only(只读) ⊂ write_no_delete(可写但不可删) ⊂ delete(可删)。四档只产出 allow/deny，永不 ask。",
-	"// ▸ 想要 ask 怎么办": "用 level: \"custom\" 并自己写 shell_commands / cline_tools（等价的 v3 内联写法，模板见 README「path 优先的写法（v3）」一节）。",
+	"// ▸ 四档语义": "no_read(不可读) ⊂ read_only(只读) ⊂ write_no_delete(可写但不可删) ⊂ delete(可删)，权限递增：符合权限 = allow，不符合 = deny。四档默认只产出 allow/deny；唯一口子 = path 组写 \"ask_approve\": true（默认关）→ 该组的 deny 改成 ask。",
+	"// ▸ 想要 ask 怎么办": "①（推荐）path 组写 \"ask_approve\": true：该组原本 deny 的情况改成 ask（弹审批），写仍 allow；② 想整组一律询问：用 level: \"custom\" 自己写 shell_commands / cline_tools（等价的 v3 内联写法，模板见 README「path 优先的写法（v3）」一节）。",
 	"// ▸ 旧名": "\"write\" 是 \"write_no_delete\" 的别名，仍可用（建议写新名，语义更清楚）。",
 	"// ▸ version": "配置版本，v4 = 档位制；旧文件写 2/3 也能读（用 bun scripts/migrate-policy.ts 升级）。",
 	"version": 4,
@@ -705,39 +705,51 @@
 			}
 		}
 	},
-	"// ▸ paths": "一行一个档位；顺序=优先级（先命中先赢），所以精确放行写在宽泛拒绝之前。",
-	"// ▸ paths[].path": "路径或 glob（支持 ~）；\"*\" = 不限路径；数组 = 任一命中。",
-	"// ▸ paths[].level": "no_read | read_only | write_no_delete | delete | custom。与内联 shell_commands/cline_tools 互斥。",
-	"// ▸ paths[].id / user / reason": "id 只给审计和报错用；user 限定这条规则对谁生效（email / distinctId / 组织 id / OS 用户，\"*\" = 任何人）；reason 会出现在 deny 提示里。",
-	"// ▸ paths[].ask_approve": "默认不写 = deny。写 true：该组的 deny 改成 ask（权限升级的唯一口子；例如 write_no_delete + ask_approve → 写仍 allow，删/移时弹审批）。",
+	"// ▸ paths": "一行一个档位组；数组顺序=优先级（先命中先赢），所以精确放行写在宽泛拒绝之前。",
+	"// ▸ paths[].id": "组名（可选，默认 path#序号）。写审计 / 报错 / ruleId 用：<id>.shell[0|1]（shell 允许/拒绝规则）、<id>.tool[0|1]（文件工具允许/拒绝规则）。",
+	"// ▸ paths[].path": "路径或 glob（支持 ~，相对路径按工作区）；\"*\" = 不限路径；数组 = 任一命中。",
+	"// ▸ paths[].description": "写给人看的说明（纯备注，不参与判定）。",
+	"// ▸ paths[].level": "no_read | read_only | write_no_delete | delete | custom。权限递增：符合权限→allow，不符合→deny；与内联 shell_commands / cline_tools 互斥（custom 必须自己写）。",
+	"// ▸ paths[].ask_approve": "默认不写 = false = deny（行为不变）。写 true：该组原本 deny 的情况改成 ask（Cline 弹审批）：该组命令/工具被拒、脚本 API 违规（<level>.api）、重定向写（<level>.redirect）、apply_patch Delete/Move（patch-needs-delete-level）、档位内 opaque、全局开关（deep-command / uninspectable…）。组内本来就允许的读/写仍 allow；同时碰到没开的组仍 deny（deny > ask > allow）；非布尔 → 配置报错。",
+	"// ▸ paths[].user / reason": "user 限定这条规则对谁生效（email / distinctId / 组织 id / OS 用户，\"*\" = 任何人）；reason 会出现在 deny 提示里。",
 	"paths": [
 		{
 			"// ▸ 只读私钥": "读/stat 放行，改/删/复制一律 deny",
+			"id": "test-key",
 			"path": "~/.ssh/id_rsa",
+			"description": "测试私钥：只读",
 			"level": "read_only"
 		},
 		{
 			"// ▸ 凭据目录": "整个目录不可读（上一组先命中，所以不影响 id_rsa 的读）",
+			"id": "ssh-dir",
 			"path": "~/.ssh/**",
+			"description": "凭据目录：不可读",
 			"level": "no_read"
 		},
 		{
 			"// ▸ 策略文件": "可读可编辑；删/移默认拒 → ask_approve=true 后改为弹审批（升级口子演示；不写 = deny）",
+			"id": "policy-file",
 			"path": "~/.cline/permission-policy.json",
+			"description": "策略文件：可写不可删；删/移弹审批（ask_approve）",
 			"level": "write_no_delete",
 			"ask_approve": true
 		},
 		{
 			"// ▸ 自己的项目": "全放行（含删除）",
+			"id": "my-app",
 			"path": "~/projects/my-app/**",
+			"description": "自己的项目：可删",
 			"level": "delete"
 		},
 		{
-			"// ▸ 生产配置": "需要人工确认 → 只能用 custom（唯一允许 ask 的地方）",
+			"// ▸ 生产配置": "整组一律询问 → level: \"custom\" 内联规则（另一种 ask 写法；只把某组降到 ask 更推荐 ask_approve）",
+			"id": "prod",
 			"path": [
 				"**/prod/**",
 				"**/production/**"
 			],
+			"description": "生产配置：一律 ask",
 			"level": "custom",
 			"shell_commands": [
 				{
@@ -756,6 +768,7 @@
 			"// ▸ 兜底组（建议保留）": "path 写 \"*\" 放最后。没有它时，命令自己不带路径就「没有档位进 play」→ 脚本内容不会按 apis 白名单判（v3 的 needle 判据也覆盖不到通配规则）",
 			"id": "machine-readonly",
 			"path": "*",
+			"description": "兜底：其余路径只读",
 			"level": "read_only"
 		}
 	],
