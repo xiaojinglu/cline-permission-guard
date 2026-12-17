@@ -468,3 +468,39 @@ describe("⑥ delete 目录当 sandbox（= workspace）", () => {
 		expect(run(`cp ${home}/.ssh/id_rsa ./leak`).decision).toBe("deny");
 	});
 });
+
+/**
+ * ⑦ 重命名 / 移动 = 「让文件消失」→ 需要 delete 档。
+ *    命令、git mv、apply_patch(Move to)、各语言 API 都算 delete。
+ */
+describe("⑦ 重命名/移动算 delete 权限", () => {
+	test("shell mv / git mv：wn 拒、dl 放行", () => {
+		expect(evaluate("run_commands", `mv ${WN}/a.txt ${WN}/b.txt`).decision).toBe("deny");
+		expect(evaluate("run_commands", `mv ${DL}/b.txt ${DL}/c.txt`).decision).toBe("allow");
+		expect(evaluate("run_commands", "git mv wn/a.txt wn/b.txt").decision).toBe("deny");
+	});
+
+	test("apply_patch 的 Move to：wn 拒（patch-needs-delete-level）、dl 放行", () => {
+		const move = (from: string, to: string) =>
+			evaluate("apply_patch", {
+				input: `*** Begin Patch\n*** Update File: ${from}\n*** Move to: ${to}\n*** End Patch`,
+			}).decision;
+		expect(move(join(WN, "a.txt"), join(WN, "z.txt"))).toBe("deny");
+		expect(move(join(DL, "b.txt"), join(DL, "z.txt"))).toBe("allow");
+	});
+
+	test("脚本 API：python os.rename/os.renames、node fs.renameSync、java File.renameTo/Files.move 都按 delete 判", () => {
+		const bodies: Array<[string, string, string]> = [
+			["rn1.py", `import os\nos.rename("${join(WN, "a.txt")}", "${join(WN, "b.txt")}")\n`, "python3"],
+			["rn2.py", `import os\nos.renames("${join(WN, "a.txt")}", "${join(WN, "b.txt")}")\n`, "python3"],
+			["rn.mjs", `import fs from "node:fs";\nfs.renameSync("${join(WN, "a.txt")}", "${join(WN, "b.txt")}");\n`, "node"],
+			["RnTo.java", `import java.io.File;\nclass RnTo { void f(){ new File("${join(WN, "a.txt")}").renameTo(new File("${join(WN, "b.txt")}")); } }\n`, "java"],
+			["RnMv.java", `import java.nio.file.*;\nclass RnMv { void f() throws Exception { Files.move(Path.of("${join(WN, "a.txt")}"), Path.of("${join(WN, "b.txt")}")); } }\n`, "java"],
+		];
+		for (const [name, body, runner] of bodies) {
+			writeFileSync(join(workspace, name), body, "utf8");
+			const result = evaluate("run_commands", `${runner} ${name}`);
+			expect({ name, decision: result.decision }).toEqual({ name, decision: "deny" });
+		}
+	});
+});

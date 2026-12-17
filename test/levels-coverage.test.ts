@@ -319,6 +319,8 @@ const API_CORPUS: ApiEntry[] = [
 	{ lang: "java", kind: "delete", code: `Files.delete(Path.of("/x"))` },
 	{ lang: "java", kind: "delete", code: `file.delete()` },
 	{ lang: "java", kind: "delete", code: `Files.move(a, b)` },
+	{ lang: "java", kind: "delete", code: `new File("/a").renameTo(new File("/b"))` },
+	{ lang: "python", kind: "delete", code: `os.renames("/a", "/b")` },
 	{ lang: "java", kind: "opaque", code: `Runtime.getRuntime().exec("rm -f /x")` },
 	{ lang: "java", kind: "opaque", code: `new ProcessBuilder("rm", "-f", "/x").start()` },
 	{ lang: "java", kind: "opaque", code: `Class.forName("java.lang.Runtime")` },

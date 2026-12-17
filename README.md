@@ -791,7 +791,7 @@ tail -f ~/.cline/permission-audit.jsonl
 ```bash
 cd ~/cline-permission-guard
 
-# 1) 单测（439 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
+# 1) 单测（442 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
 bun test
 bun test test/paths.test.ts          # 只看 path 相关
 bun test test/extract-paths.test.ts  # 只看各工具的路径抽取
@@ -869,7 +869,7 @@ cline-permission-guard/
     ├── agent-team.test.ts           # agent team：teammate 判定 / 审计归属 / team_* 入参（8 例）
     ├── channel-parity.test.ts       # 通道等价性：run_commands ⇄ start_background_command（6 例 / 41 命令 × 3 策略）
     ├── readonly-path.test.ts        # 单文件只读策略：v3 与 v4 两种写法（10 例）
-    ├── level-semantics.test.ts      # 档位语义：别名 / truncate 归写 / 跨档位脚本 / 多路径命令 / sandbox（21 例）
+    ├── level-semantics.test.ts      # 档位语义：别名 / truncate 归写 / 跨档位脚本 / 多路径命令 / sandbox / 重命名（24 例）
     ├── levels.test.ts               # 四档定义 + 阶梯/覆盖
     ├── levels-coverage.test.ts      # 档位覆盖率（命令/API/工具语料）+ example 同步
     ├── engine.test.ts               # shell 词法/语义

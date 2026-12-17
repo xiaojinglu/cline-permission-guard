@@ -433,7 +433,7 @@ const PYTHON_APIS: ApiRule[] = [
 	rule("python", "write", "from os import truncate", "from\\s+os\\s+import\\s+[^\\n]*\\btruncate\\b"),
 	rule("python", "delete", "shutil.rmtree/move", "\\bshutil\\.(?:rmtree|move)\\b"),
 	rule("python", "delete", "Path.unlink/rmdir", "\\.(?:unlink|rmdir)\\s*\\("),
-	rule("python", "delete", "os.replace/rename", "\\bos\\.(?:replace|rename)\\b"),
+	rule("python", "delete", "os.replace/rename(s)", "\\bos\\.(?:replace|renames?)\\b"),
 	rule("python", "write", "os.truncate/ftruncate（只清内容）", "\\bos\\.(?:truncate|ftruncate)\\b"),
 	rule("python", "delete", "Path.rename/replace", "\\.(?:rename|replace)\\s*\\("),
 ];
@@ -499,6 +499,7 @@ const JAVA_APIS: ApiRule[] = [
 	rule("java", "delete", "File.delete/deleteOnExit", "File\\.delete(?:OnExit)?"),
 	rule("java", "delete", "x.delete()（变量接收者）", "\\.delete\\s*\\(\\s*\\)"),
 	rule("java", "delete", "Files.move", "Files\\.move"),
+	rule("java", "delete", "File.renameTo", "\\.renameTo\\s*\\("),
 ];
 
 // ── Shell（脚本内容里又调命令行）──────────────────────────────────────────
