@@ -791,7 +791,7 @@ tail -f ~/.cline/permission-audit.jsonl
 ```bash
 cd ~/cline-permission-guard
 
-# 1) 单测（435 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
+# 1) 单测（439 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
 bun test
 bun test test/paths.test.ts          # 只看 path 相关
 bun test test/extract-paths.test.ts  # 只看各工具的路径抽取

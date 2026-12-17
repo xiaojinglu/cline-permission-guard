@@ -543,3 +543,63 @@ describe('档位白名单里的 "*" 不是通配符（会被归一化成空清�
 		).toBe("allow");
 	});
 });
+
+/**
+ * deny_deep_commands / deep_command_allowlist 的语义：
+ *   - 只对 DEEP_PROGRAMS（npm/bun/make/pip/pip3/java/git/tar/curl…）生效，python/node 不在其中；
+ *   - deny_deep_commands 默认 false（开关不开时 allowlist 完全不起作用）；
+ *   - 开了之后每个 deep 命令都要匹配 allowlist 里某条 pattern，否则 deny(deep-command)。
+ */
+describe("deny_deep_commands 与 deep_command_allowlist", () => {
+	writeFileSync(join(workspace, "deep_foo.py"), "print(1)\n", "utf8");
+	function runWith(denyDeep: boolean, allowlist: string[], command: string) {
+		writeConfig({
+			version: 4,
+			defaults: { decision: "ask", unanalyzable: "ask" },
+			allow_auto_approve: true,
+			deny_deep_commands: denyDeep,
+			deep_command_allowlist: allowlist,
+			paths: [
+				{ id: "sbx", path: [workspace, join(workspace, "**")], level: "delete" },
+				{ id: "machine", path: "*", level: "read_only" },
+			],
+		});
+		return new PermissionGuard({ workspaceRoot: workspace, home, env }).evaluate({
+			toolName: "run_commands",
+			input: { command },
+		}).result;
+	}
+
+	test("关着开关：deep 程序照常走档位（allowlist 是空也没关系）", () => {
+		expect(runWith(false, [], "make release").decision).toBe("allow");
+	});
+
+	test("开了开关 + allowlist 空：npm/bun/make/pip… 全 deny deep-command", () => {
+		for (const command of [
+			"make release",
+			"npm run build",
+			"npm install",
+			"bun test x",
+			"pip install requests",
+		]) {
+			const result = runWith(true, [], command);
+			expect({ command, decision: result.decision, rule: result.ruleId }).toEqual({
+				command,
+				decision: "deny",
+				rule: "deep-command",
+			});
+		}
+	});
+
+	test("python 不在 DEEP_PROGRAMS 里：allowlist 为空也能跑（只看档位）", () => {
+		const result = runWith(true, [], "python3 deep_foo.py");
+		expect(result.decision).toBe("allow");
+		expect(result.ruleId).not.toBe("deep-command");
+	});
+
+	test("把 bun/npm 加进 allowlist 才放行；没加的仍 deny", () => {
+		expect(runWith(true, ["bun", "npm"], "bun test x").decision).toBe("allow");
+		expect(runWith(true, ["bun", "npm"], "npm run build").decision).toBe("allow");
+		expect(runWith(true, ["bun", "npm"], "pip install requests").decision).toBe("deny");
+	});
+});
