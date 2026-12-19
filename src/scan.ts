@@ -18,8 +18,9 @@ import {
 	readSync,
 	statSync,
 } from "node:fs";
-import { dirname, extname, resolve } from "node:path";
+import { basename, dirname, extname, resolve } from "node:path";
 import { API_RULES, type ApiKind, type ApiRule } from "./levels";
+import { maskMakefile, type MakeSelection } from "./makefile";
 import { canonicalize } from "./paths";
 
 const MAX_BYTES = 256 * 1024;
@@ -187,6 +188,8 @@ export interface ScanOptions {
 	env: Record<string, string | undefined>;
 	/** Files that must not be scanned (trusted source, policy, test fixtures). */
 	shouldSkip?: (file: string) => boolean;
+	/** `make` 请求的 target：Makefile 只扫对应 recipe（缺省 = 整份扫）。 */
+	makeSelection?: MakeSelection;
 }
 
 /**
@@ -302,6 +305,29 @@ export function extractPathLiterals(
 		}
 		if (out.length >= 200) {
 			break;
+		}
+	}
+	return out;
+}
+
+/** Makefile 文件名（GNUmakefile / makefile / Makefile / *.mk）。 */
+export function isMakefile(file: string): boolean {
+	const name = basename(file);
+	return name === "GNUmakefile" || name === "makefile" || name === "Makefile" || /\.mk$/i.test(name);
+}
+
+const BARE_PATH_TOKEN = /(?:^|[\s=])((?:~\/|\/)[^\s"'`;|&<>()]+)/g;
+
+/**
+ * Makefile 里**不加引号**的绝对/家目录路径（recipe 里 `rm -rf /abs/x` 很常见）。
+ * 普通字符串字面量提取只认引号，对 Makefile 完全失效。
+ */
+export function barePathTokens(text: string): string[] {
+	const out: string[] = [];
+	for (const match of text.matchAll(BARE_PATH_TOKEN)) {
+		const token = (match[1] ?? "").replace(/[,.;:]+$/, "");
+		if (token.length > 1 && !out.includes(token)) {
+			out.push(token);
 		}
 	}
 	return out;
@@ -447,6 +473,10 @@ function scanOne(
 	// `#!/usr/bin/env python3` is an interpreter directive, not a path reference.
 	// Blank it out (same length, so line numbers stay correct).
 	text = text.replace(/^#![^\n]*/, (line) => " ".repeat(line.length));
+	// Makefile：只留被请求 target 的 recipe（`$(VAR)` 抹成占位符，`$(shell …)` 保留）。
+	if (isMakefile(file)) {
+		text = maskMakefile(text, options.makeSelection);
+	}
 	result.scanned.push(file);
 
 	for (const literal of extractPathLiterals(text, options)) {
@@ -455,6 +485,26 @@ function scanOne(
 		}
 		if (!result.contentPaths.includes(literal)) {
 			result.contentPaths.push(literal);
+		}
+	}
+
+	// Makefile 的 recipe 一般不加引号（`rm -rf /abs/x`）：补上绝对/家目录路径。
+	if (isMakefile(file)) {
+		for (const token of barePathTokens(text)) {
+			if (result.contentPaths.length >= 500) {
+				break;
+			}
+			const resolved = canonicalize(token, {
+				cwd: options.cwd,
+				env: options.env,
+			});
+			if (!resolved.resolvable) {
+				continue;
+			}
+			const value = resolved.realPath || resolved.absolute;
+			if (value && !result.contentPaths.includes(value)) {
+				result.contentPaths.push(value);
+			}
 		}
 	}
 

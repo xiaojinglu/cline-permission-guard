@@ -216,6 +216,23 @@ $CLINE_DIR/permission-policy.json          （默认 ~/.cline/permission-policy.
 `uninspectable` / `patch-needs-delete-level` 等（只要这次调用涉及该组）以及档位内 `unanalyzable`（I3 出口）。
 **没开的组照旧 deny**：同时碰到两组的调用仍是 deny（`deny > ask > allow`）。`levels` 里仍**不许写 `decision`/`ask`**。
 
+**确认方式**：这类 ask 的结果带 `askApprove: true` 标记，**不再依赖宿主审批面板**（宿主 `autoApprove=false`
+的审批流在部分环境不出面板、会把会话长时间挂住）——plugin / hook 由 guard 自己弹**原生确认框**
+（macOS `osascript`、Windows PowerShell、Linux `zenity`/`kdialog`）：
+- 「允许」→ 放行本次（下次还问）；「拒绝」/关窗/超时（默认 300s）→ **skip**（模型看到拒绝原因）
+- 弹不出框：plugin 回退宿主审批；文件 hook fail-closed → cancel
+- `CLINE_PERMISSION_GUARD_CONFIRM=host` 回退宿主审批；`CLINE_PERMISSION_GUARD_CONFIRM_TIMEOUT=<秒>` 调超时
+- 普通 `ask`（`defaults.decision: ask` / `custom`）不带 `askApprove` → 仍走宿主审批
+
+**`make` / Makefile 也按档位检查**：`make clean` 的 recipe 里的 `rm -rf …` 不是免检区 —— `make`/`gmake` 会把
+Makefile（`-C/--directory`、`-f/--file/--makefile`，默认 `GNUmakefile`→`makefile`→`Makefile`）当构建输入，
+只扫**被请求 target 的 recipe**（含 prerequisites 递归）：
+- recipe 里的 `rm` 打在 write_no_delete 路径 → deny（开了 `ask_approve` → ask）；delete 档 → allow；`truncate` 归写
+- `make build` 不会因 `clean:` 里的 `rm` 误伤；`-n/--dry-run/-q` 不查
+- `$(VAR)` 变量引用先抹成占位符（不当作 shell 命令替换）；`$(shell …)`/`$(eval …)` 保留按 opaque/删除判
+- recipe 的路径不加引号也归因；归因不到路径（`$(BUILD_DIR)`）→ 按命令主体命中的档位（`make -C dir` 用 `dir` 的组）
+- 请求的 target 在 Makefile 文本里找不到 → 回退整份 Makefile 全扫（fail-closed）
+
 想改某档的清单？覆盖同名档位即可（覆盖=替换，不写全量；**不允许写 `decision`/`ask`**）：
 
 ```jsonc

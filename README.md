@@ -307,6 +307,39 @@ deny 改成 ask —— Cline 弹审批，你点了才放行（权限升级的口
 > `<level>.api` 等）；`decide()` 里把带标记的 `deny → ask` 后再按 `deny > ask > allow` 合并。
 > 仅对 `paths[]` 组生效；`levels` 里的档位定义本身仍然**不许写 `decision`/`ask`**；`level: "custom"` 的组也支持 `ask_approve`。
 
+**确认方式（`ask_approve` 的 ask 不依赖宿主审批面板）**：`decide()` 给这类结果打 `askApprove: true` 标记，
+plugin / hook 据此由 **guard 自己弹原生系统确认框**（macOS `osascript`、Windows PowerShell MessageBox、
+Linux `zenity` / `kdialog`）——不再走宿主的 `policy.autoApprove=false` 审批流（该流在部分环境不出面板、
+会把会话长时间挂住）：
+
+| 确认框结果 | 行为 |
+| --- | --- |
+| 点「允许」/「Yes」 | 放行**本次**调用（`autoApprove: true`）；下次相同操作还会再问（guard 不记批准） |
+| 点「拒绝」/ 关窗 / 超时 | **skip**（工具不执行，模型看到拒绝原因）——默认超时 300 秒 |
+| 弹不出框（无 GUI / 缺命令） | plugin 回退宿主审批（`autoApprove: false`）；文件 hook 通道 fail-closed → cancel |
+
+- `CLINE_PERMISSION_GUARD_CONFIRM_TIMEOUT=<秒>`：确认框超时（默认 `300`；`0` = 不超时）。
+- `CLINE_PERMISSION_GUARD_CONFIRM=host`：不弹原生框，回退宿主审批（旧行为）。
+- 普通 `ask`（`defaults.decision: ask` / `custom` 里的 ask）**不带** `askApprove` 标记 → 仍走宿主审批，不变。
+- 确认框默认按钮是「拒绝」（回车/关窗不会误放行）。
+
+**`make` 的 Makefile 也按档位检查（防绕过）**：`make clean` 的载荷在 Makefile 的 recipe 里（`rm -rf …`）——
+`make` / `gmake` 会把 Makefile 当构建输入扫**被请求 target 的 recipe**（含 prerequisites 递归）：
+
+- 定位 Makefile：`-C/--directory`（可多个，改目录）、`-f/--file/--makefile`（显式文件；`-f -` 除外）、
+  否则按 GNU make 顺序取第一个存在的 `GNUmakefile` → `makefile` → `Makefile`。
+- recipe 里的 `rm -rf <write_no_delete 路径>` → deny（该组开了 `ask_approve` → **ask**）；`delete` 档目标 → allow；
+  `truncate -s 0` 归「写」→ write_no_delete 放行。
+- **只扫被请求 target**：`make build` 不会因别的 target（`clean:`）里的 `rm` 被误伤；`make -n/--dry-run/-q` 只看不跑，不查。
+- Makefile 的 `$(VAR)` / `${VAR}` 是 make 变量引用（先抹成占位符再扫，不当作 shell 的 `$(命令)`）；
+  `$(shell …)` / `$(eval …)` 是真执行 → 保留并按 opaque/删除判。
+- recipe 里的路径一律同口径归因（`rm -rf /abs/x` 没引号也认）；静态归因不到具体路径（如 `rm -rf $(BUILD_DIR)`）
+  → 按命令主体命中的档位（`make -C dir` 就是 `dir` 的组）判，不再掉 `read_only` 兜底。
+- 已知边界：`include` 进来的其它 makefile、`$(eval)` 动态生成的 recipe 不展开；请求的 target 在 Makefile 文本里
+  找不到时回退**整份 Makefile 全扫**（fail-closed）。
+
+档位可覆盖（`levels.read_only.shell_commands.allow` / `levels.read_only.apis.allowKinds`），
+
 档位可覆盖（`levels.read_only.shell_commands.allow` / `levels.read_only.apis.allowKinds`），
 但**不许写 `decision`/`ask`**。Phase 2 起，脚本内容按档位的 `apis` 白名单判（`read`/`write`/`delete` 类别），
 `exec`/`eval`/`base64`/命令替换这类看不透的构造任何档位都拒。
@@ -829,7 +862,7 @@ tail -f ~/.cline/permission-audit.jsonl
 ```bash
 cd ~/cline-permission-guard
 
-# 1) 单测（457 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
+# 1) 单测（472 个用例：路径 / glob / shell / 路径抽取 / 脚本扫描 / 判定 / 配置 / hook / 攻防 / 档位 / 档位覆盖率 / background-terminal / 子 agent）
 bun test
 bun test test/paths.test.ts          # 只看 path 相关
 bun test test/extract-paths.test.ts  # 只看各工具的路径抽取
@@ -907,13 +940,14 @@ cline-permission-guard/
     ├── agent-team.test.ts           # agent team：teammate 判定 / 审计归属 / team_* 入参（8 例）
     ├── channel-parity.test.ts       # 通道等价性：run_commands ⇄ start_background_command（6 例 / 41 命令 × 3 策略）
     ├── readonly-path.test.ts        # 单文件只读策略：v3 与 v4 两种写法（10 例）
-    ├── level-semantics.test.ts      # 档位语义：别名 / truncate 归写 / 跨档位脚本 / 多路径命令 / sandbox / 重命名 / read_only 跑脚本 / ask_approve（36 例）
+    ├── level-semantics.test.ts      # 档位语义：别名 / truncate 归写 / 跨档位脚本 / 多路径命令 / sandbox / 重命名 / read_only 跑脚本 / ask_approve / make 防绕过（42 例）
     ├── levels.test.ts               # 四档定义 + 阶梯/覆盖
     ├── levels-coverage.test.ts      # 档位覆盖率（命令/API/工具语料）+ example 同步
     ├── engine.test.ts               # shell 词法/语义
     ├── decide.test.ts               # 判定与合并
     ├── config.test.ts               # 配置加载 + hook 输出
     ├── config-format.test.ts        # 新旧配置格式 + 两个维度的隔离
+    ├── confirm.test.ts              # ask_approve 原生确认框（macOS/Linux/Windows 解析）+ CONFIRM=host 回退（9 例）
     └── helpers.ts
 ```
 

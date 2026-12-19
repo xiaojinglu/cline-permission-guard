@@ -13,6 +13,7 @@
 
 import { homedir } from "node:os";
 import { resolveAuditPath } from "./audit";
+import { confirmAskResult, confirmMode } from "./confirm";
 import { resolveClineConfigDir } from "./config";
 import { PermissionGuard } from "./guard";
 import type { DecisionResult, Identity } from "./types";
@@ -117,6 +118,30 @@ export function runHook(
 			},
 			evaluation: { decision, result: evaluation.result },
 		};
+	}
+	// ask_approve 的 ask：文件 hook 不能强制宿主弹审批 → guard 自己弹原生确认框。
+	// 允许 → 不输出（照常执行）；拒绝/超时/弹不出框 → cancel（fail-closed）。
+	if (
+		decision === "ask" &&
+		evaluation.result.askApprove &&
+		confirmMode(env) === "dialog"
+	) {
+		const outcome = confirmAskResult(evaluation.result, toolName, env);
+		if (outcome !== "approve") {
+			const detail =
+				outcome === "reject"
+					? "用户拒绝"
+					: outcome === "timeout"
+						? "确认超时（按拒绝处理）"
+						: "无法弹出确认窗口（按拒绝处理）";
+			return {
+				output: {
+					cancel: true,
+					errorMessage: `[permission-guard${ruleId ? ` ${ruleId}` : ""}] ${detail} ${toolName}（ask_approve）${reason ? `: ${reason}` : ""}`,
+				},
+				evaluation: { decision, result: evaluation.result },
+			};
+		}
 	}
 	// `ask` is the extension's default behaviour, so there is nothing to emit.
 	// (A file hook cannot force an approval prompt when auto-approve is on.)

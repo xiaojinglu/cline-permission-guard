@@ -192,6 +192,11 @@ export interface DecisionResult {
 	decision: Decision;
 	ruleId?: string;
 	reason?: string;
+	/**
+	 * 这个 `ask` 来自 path 组 `ask_approve: true` 的降级（不是 defaults/custom 的 ask）。
+	 * 宿主：plugin / hook 据此由 guard 自己弹原生确认框；普通 ask 仍走宿主审批。
+	 */
+	askApprove?: boolean;
 	perSubject: SubjectDecision[];
 	unanalyzable: string[];
 }

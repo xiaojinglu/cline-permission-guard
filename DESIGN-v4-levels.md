@@ -31,8 +31,14 @@
 - 实现：`normalizePathGroups` 把 `askApprove: true` 挂到该组展开出的每条规则；`decide()` 里
   `hit.decision === "deny" && hit.askApprove` → `ask`，`Violation.askApprove` 的 deny 同样先转 ask 再参与
   "最严胜出"；`guard.ts` 判断本次调用是否涉及 `ask_approve` 组（路径 / 命令主体 / 脚本内容提到的路径）。
+- 宿主落地：`DecisionResult.askApprove` 标记这类 ask；plugin / hook 据此由 guard 自己弹**原生确认框**
+  （macOS osascript / Windows PowerShell / Linux zenity），允许=放行本次、拒绝/超时（默认 300s）=skip；
+  弹不出框时 plugin 回退宿主 `autoApprove:false` 审批、hook fail-closed cancel。
+- 防绕过：`make clean` 的 `rm -rf` 在 Makefile recipe 里 → `src/makefile.ts` 解析 Makefile 的 target/recipe，
+  只扫被请求 target（含 prerequisites 递归）；recipe 的 `rm` 按档位/`ask_approve` 判，`$(VAR)` 抹占位符、
+  `$(shell …)` 保留按 opaque 判，归因不到路径时按命令主体命中的档位判。
 - 原因：用户要求保留"默认 deny"的同时开一个**显式、按组**的升级口子（如 `write_no_delete + ask_approve`：
-  写仍 allow，删/移时弹审批而不是直接拒）。
+  写仍 allow，删/移时弹审批而不是直接拒）；并补上 `make`+Makefile 的绕过。
 
 ---
 

@@ -390,6 +390,8 @@ export function decide(options: DecideOptions): DecisionResult {
 	let matchedLevel: string | undefined;
 	/** 命中的档位规则是否来自 `ask_approve: true` 的组（deny 降级为 ask 的口子）。 */
 	let matchedAskApprove = false;
+	/** 最终这个 ask 是否由 `ask_approve` 降级而来（供 plugin/hook 弹原生确认框）。 */
+	let askApproveConverted = false;
 
 	for (const unit of units) {
 		const hits: Array<Rule | undefined> = [];
@@ -413,11 +415,15 @@ export function decide(options: DecideOptions): DecisionResult {
 				}
 			}
 			// ask_approve：该组的 deny 降级为 ask（默认没有这个标记 → 保持 deny）。
+			const convertedAsk = hit?.decision === "deny" && hit.askApprove === true;
 			const hitDecision: Decision | undefined = hit
-				? hit.decision === "deny" && hit.askApprove === true
+				? convertedAsk
 					? "ask"
 					: hit.decision
 				: undefined;
+			if (convertedAsk) {
+				askApproveConverted = true;
+			}
 			// The implicit tool subject is neutral when we already evaluated the
 			// concrete paths/commands, otherwise it carries the default decision.
 			const fallback: Decision =
@@ -456,11 +462,13 @@ export function decide(options: DecideOptions): DecisionResult {
 	// constraints: they can only make the decision stricter, never looser.
 	// `askApprove` 的违规（来自 ask_approve 组）把 deny 降级为 ask 后再排序。
 	const violations = [...(options.violations ?? [])]
-		.map((entry): Violation =>
-			entry.decision === "deny" && entry.askApprove === true
-				? { ...entry, decision: "ask" }
-				: entry,
-		)
+		.map((entry): Violation => {
+			if (entry.decision === "deny" && entry.askApprove === true) {
+				askApproveConverted = true;
+				return { ...entry, decision: "ask" };
+			}
+			return entry;
+		})
 		.sort((a, b) => DECISION_RANK[b.decision] - DECISION_RANK[a.decision]);
 	const forced = violations[0];
 	if (forced) {
@@ -484,10 +492,17 @@ export function decide(options: DecideOptions): DecisionResult {
 		);
 	}
 
+	// ask 是否来自 ask_approve 的降级（而不是 defaults/custom 的普通 ask）。
+	const askApprove =
+		decision === "ask" &&
+		(askApproveConverted ||
+			(opaque.length > 0 && matchedAskApprove && unanalyzableDecision === "ask"));
+
 	return {
 		decision,
 		ruleId: effectiveForced?.ruleId ?? decisive?.ruleId,
 		reason: reasons.length > 0 ? reasons.join(" | ") : undefined,
+		...(askApprove ? { askApprove: true } : {}),
 		perSubject,
 		unanalyzable: opaque,
 	};

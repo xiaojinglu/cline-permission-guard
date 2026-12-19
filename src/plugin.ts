@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import type { AgentPlugin } from "@cline/core";
 import { resolveAuditPath } from "./audit";
+import { confirmAskResult, confirmMode } from "./confirm";
 import { resolveClineConfigDir } from "./config";
 import { PermissionGuard } from "./guard";
 import type { Identity, Policy, SessionInfo } from "./types";
@@ -80,9 +81,28 @@ function decideOnce(
 			reason: `${label} denied ${toolName}${reason ? `: ${reason}` : ""}. Do not retry; ask the user how to proceed.`,
 		};
 	}
+	// ask_approve 的 ask：宿主的审批面板在部分环境不出 / 等一个不会来的响应把会话挂住，
+	// 所以由 guard 自己弹原生确认框。允许 → 放行本次；拒绝/超时 → skip；
+	// 弹不出框（无 GUI 等）→ 回退宿主审批（policy.autoApprove=false）。
+	let confirmedByDialog = false;
 	if (decision === "ask") {
-		return { policy: { enabled: true, autoApprove: false } };
+		if (evaluation.result.askApprove && confirmMode(env) === "dialog") {
+			const outcome = confirmAskResult(evaluation.result, toolName, env);
+			if (outcome === "approve") {
+				confirmedByDialog = true;
+			} else if (outcome === "reject" || outcome === "timeout") {
+				const why = outcome === "timeout" ? "确认超时未批准（按拒绝处理）" : "用户拒绝";
+				return {
+					skip: true,
+					reason: `${label} ${why}: ${toolName}${reason ? `: ${reason}` : ""}. Do not retry; ask the user how to proceed.`,
+				};
+			}
+		}
+		if (!confirmedByDialog) {
+			return { policy: { enabled: true, autoApprove: false } };
+		}
 	}
+	const autoApprove = confirmedByDialog ? true : evaluation.policy.allowAutoApprove;
 	// allow: make what we checked match what runs (single-field file tools only).
 	if (evaluation.policy.rewritePaths && toolName === "editor") {
 		const record = input as Record<string, unknown> | undefined;
@@ -97,12 +117,12 @@ function decideOnce(
 			subject.subject.realPath !== record.path
 		) {
 			return {
-				policy: { enabled: true, autoApprove: evaluation.policy.allowAutoApprove },
+				policy: { enabled: true, autoApprove },
 				input: { ...record, path: subject.subject.realPath },
 			};
 		}
 	}
-	return evaluation.policy.allowAutoApprove
+	return autoApprove
 		? { policy: { enabled: true, autoApprove: true } }
 		: undefined;
 }

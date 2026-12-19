@@ -710,4 +710,147 @@ describe("⑨ ask_approve：path 组的 deny 降级为 ask（默认仍是 deny�
 		const outside = evaluateAsk("run_commands", "npm install", workspace, extra);
 		expect(outside.decision).toBe("deny");
 	});
+
+	test("askApprove 标记：ask_approve 降级出来的 ask 才带（plugin/hook 据此弹原生确认框）", () => {
+		expect(evaluateAsk("run_commands", `rm ${join(AWN, "a.txt")}`).askApprove).toBe(true);
+		expect(
+			evaluateAsk("run_commands", "python3 -c 'print(1)'", AWN).askApprove,
+		).toBe(true);
+		expect(
+			evaluateAsk("apply_patch", {
+				input: `*** Begin Patch\n*** Delete File: ${join(AWN, "a.txt")}\n*** End Patch`,
+			}).askApprove,
+		).toBe(true);
+		// 普通 ask（defaults 兜底）不是 ask_approve → 不带标记（仍走宿主审批）
+		const plain = evaluateAsk("ask_question", { question: "q" }, workspace, {
+			defaults: { decision: "ask", unanalyzable: "ask" },
+		});
+		expect(plain.decision).toBe("ask");
+		expect(plain.askApprove).toBeUndefined();
+		// deny / allow 不带
+		const denied = evaluateAsk(
+			"run_commands",
+			`rm ${join(AWN, "a.txt")} ${join(workspace, "ask-root.txt")}`,
+		);
+		expect(denied.decision).toBe("deny");
+		expect(denied.askApprove).toBeUndefined();
+		expect(
+			evaluateAsk("run_commands", `cat ${join(AWN, "a.txt")}`).askApprove,
+		).toBeUndefined();
+	});
+});
+
+/**
+ * ⑩ make / Makefile：`make clean` 的 recipe 也按档位 / ask_approve 判（不再绕过）。
+ *   只查被请求 target 的 recipe（默认目标 / 依赖递归）；`-n` 不查；`$(VAR)` 归因不到
+ *   路径时按命令主体命中的档位判；`$(shell …)` 仍按 opaque / 删除判。
+ */
+describe("⑩ make / Makefile：recipe 里的删除按档位 / ask_approve 判", () => {
+	const PROJ = join(workspace, "mk-proj");
+	const MK_VICTIM = join(workspace, "mk-victim"); // write_no_delete + ask_approve
+	const MK_CTRL = join(workspace, "mk-ctrl"); // write_no_delete（对照）
+	const MK_DEL = join(workspace, "mk-del"); // delete
+	const MK_DELP = join(workspace, "mk-delproj"); // delete 档项目目录
+	for (const dir of [PROJ, MK_VICTIM, MK_CTRL, MK_DEL, MK_DELP]) {
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "data.txt"), "x", "utf8");
+	}
+	writeFileSync(
+		join(PROJ, "Makefile"),
+		[
+			"build:",
+			"	echo building",
+			"",
+			"clean-victim:",
+			`	rm -rf ${MK_VICTIM}/data.txt`,
+			"",
+			"clean-ctrl:",
+			`	rm -rf ${MK_CTRL}/data.txt`,
+			"",
+			"clean-del:",
+			`	rm -rf ${MK_DEL}/data.txt`,
+			"",
+			"trunc-victim:",
+			`	truncate -s 0 ${MK_VICTIM}/data.txt`,
+			"",
+			"var-rm:",
+			"	rm -rf $(BUILD_DIR)",
+			"",
+			"shell-fn:",
+			`	echo $(shell rm -rf ${MK_VICTIM}/data.txt)`,
+			"",
+		].join("\n"),
+		"utf8",
+	);
+	writeFileSync(
+		join(MK_DELP, "Makefile"),
+		"clean:\n\trm -rf $(BUILD_DIR)/out\n",
+		"utf8",
+	);
+	const MK_POLICY_FILE = join(workspace, ".cline/make-policy.json");
+	function evaluateMake(command: string, cwd: string = workspace) {
+		writeFileSync(
+			MK_POLICY_FILE,
+			JSON.stringify({
+				version: 4,
+				defaults: { decision: "allow", unanalyzable: "ask" },
+				allow_auto_approve: true,
+				paths: [
+					{ id: "mk-victim", path: [`${MK_VICTIM}`, `${MK_VICTIM}/**`], level: "write_no_delete", ask_approve: true },
+					{ id: "mk-ctrl", path: [`${MK_CTRL}`, `${MK_CTRL}/**`], level: "write_no_delete" },
+					{ id: "mk-del", path: [`${MK_DEL}`, `${MK_DEL}/**`], level: "delete" },
+					{ id: "mk-delproj", path: [`${MK_DELP}`, `${MK_DELP}/**`], level: "delete" },
+					{ id: "machine", path: "*", level: "write_no_delete" },
+				],
+			}),
+			"utf8",
+		);
+		const guard = new PermissionGuard({
+			workspaceRoot: workspace,
+			home: workspace,
+			env,
+			configPaths: [{ path: MK_POLICY_FILE, sourceRank: 100 }],
+		});
+		return guard.evaluate({ toolName: "run_commands", input: { command }, cwd }).result;
+	}
+
+	test("make clean 删 ask_approve 组文件 → ask（cd / -C / -f 三种姿势）", () => {
+		for (const command of [
+			`cd ${PROJ} && make clean-victim`,
+			`make -C ${PROJ} clean-victim`,
+			`make -f ${join(PROJ, "Makefile")} clean-victim`,
+		]) {
+			const result = evaluateMake(command);
+			expect({ command, decision: result.decision }).toEqual({ command, decision: "ask" });
+			expect(result.ruleId).toBe("write_no_delete.api");
+			expect(result.askApprove).toBe(true);
+		}
+	});
+
+	test("对照：没开 ask_approve 的组 → deny；delete 档目标 → allow；truncate 归写 → allow", () => {
+		const ctrl = evaluateMake(`make -C ${PROJ} clean-ctrl`);
+		expect(ctrl.decision).toBe("deny");
+		expect(ctrl.ruleId).toBe("write_no_delete.api");
+		expect(evaluateMake(`make -C ${PROJ} clean-del`).decision).toBe("allow");
+		expect(evaluateMake(`make -C ${PROJ} trunc-victim`).decision).toBe("allow");
+	});
+
+	test("只查被请求的 target：默认目标 build 不误伤；`-n` dry-run 不查", () => {
+		expect(evaluateMake(`make -C ${PROJ}`).decision).toBe("allow");
+		expect(evaluateMake(`make -C ${PROJ} build`).decision).toBe("allow");
+		expect(evaluateMake(`make -C ${PROJ} -n clean-victim`).decision).toBe("allow");
+	});
+
+	test("$(VAR) 归因不到路径 → 按命令命中的档位判；$(shell …) 仍被拦（opaque/删除）", () => {
+		const varRm = evaluateMake(`make -C ${PROJ} var-rm`);
+		expect(varRm.decision).toBe("deny");
+		expect(varRm.ruleId).toBe("write_no_delete.api");
+		const shellFn = evaluateMake(`make -C ${PROJ} shell-fn`);
+		expect(shellFn.decision).toBe("ask");
+		expect(shellFn.ruleId).toBe("write_no_delete.api");
+	});
+
+	test("delete 档项目里 make clean（$(VAR) recipe）→ allow（按命令命中的档位，不掉 read_only 兜底）", () => {
+		expect(evaluateMake("make clean", MK_DELP).decision).toBe("allow");
+	});
 });

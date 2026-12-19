@@ -451,6 +451,127 @@ function gitSubcommand(argv: SimpleCommand["argv"]): string | undefined {
 	return undefined;
 }
 
+/** GNU make 的默认 Makefile 名（查找顺序：第一个存在的生效）。 */
+const MAKE_FILE_NAMES = ["GNUmakefile", "makefile", "Makefile"];
+
+/**
+ * `make` 的载荷在 Makefile 里（`make clean` → recipe 可能是 `rm -rf …`）。
+ * 不检查 = 往可写目录放个 Makefile 再 `make clean` 就绕过了档位/ask_approve。
+ * 处理 `-C/--directory`（改变 make 的工作目录）与 `-f/--file/--makefile`（显式 makefile）；
+ * `-n/--dry-run` 之类只看不跑的模式不读 Makefile（recipe 不会执行）。
+ */
+function makeInputs(
+	command: SimpleCommand,
+	options: ExtractOptions,
+): string[] {
+	const out: string[] = [];
+	const resolveTo = (value: string, cwd: string): string | undefined => {
+		const resolved = canonicalize(value, { cwd, env: options.env });
+		if (!resolved.resolvable) {
+			return undefined;
+		}
+		return resolved.realPath || resolved.absolute || undefined;
+	};
+	let cwd = command.cwd;
+	const explicit: string[] = [];
+	let dryRun = false;
+	let endOfOptions = false;
+	for (let index = 1; index < command.argv.length; index += 1) {
+		const word = command.argv[index];
+		if (!word) {
+			continue;
+		}
+		if (!endOfOptions && word.value === "--") {
+			endOfOptions = true;
+			continue;
+		}
+		if (endOfOptions || word.dynamic) {
+			continue;
+		}
+		const value = word.value;
+		if (value === "-C" || value === "--directory") {
+			const next = command.argv[index + 1];
+			if (next && !next.dynamic) {
+				const dir = resolveTo(next.value, cwd);
+				if (dir) {
+					cwd = dir;
+				}
+				index += 1;
+			}
+			continue;
+		}
+		if (value.startsWith("--directory=")) {
+			const dir = resolveTo(value.slice("--directory=".length), cwd);
+			if (dir) {
+				cwd = dir;
+			}
+			continue;
+		}
+		if (value.startsWith("-C") && value.length > 2) {
+			const dir = resolveTo(value.slice(2), cwd);
+			if (dir) {
+				cwd = dir;
+			}
+			continue;
+		}
+		if (value === "-f" || value === "--file" || value === "--makefile") {
+			const next = command.argv[index + 1];
+			if (next && !next.dynamic) {
+				if (next.value !== "-") {
+					explicit.push(next.value);
+				}
+				index += 1;
+			}
+			continue;
+		}
+		if (value.startsWith("--file=") || value.startsWith("--makefile=")) {
+			const file = value.slice(value.indexOf("=") + 1);
+			if (file && file !== "-") {
+				explicit.push(file);
+			}
+			continue;
+		}
+		if (value.startsWith("-f") && value.length > 2) {
+			const file = value.slice(2);
+			if (file !== "-") {
+				explicit.push(file);
+			}
+			continue;
+		}
+		if (
+			value === "-n" ||
+			value === "--just-print" ||
+			value === "--dry-run" ||
+			value === "--recon" ||
+			value === "-q" ||
+			value === "--question"
+		) {
+			dryRun = true;
+		}
+	}
+	if (dryRun) {
+		return out;
+	}
+	const candidates = explicit.length > 0 ? explicit : MAKE_FILE_NAMES;
+	for (const name of candidates) {
+		const path = resolveTo(name, cwd);
+		if (!path) {
+			continue;
+		}
+		try {
+			if (statSync(path).isFile()) {
+				out.push(path);
+				if (explicit.length === 0) {
+					break; // GNU make 只读找到的第一个默认 Makefile
+				}
+			}
+		} catch {
+			// best effort
+		}
+	}
+	return out;
+}
+
 /**
  * Config/hook files that decide what a build tool or `git` will actually run.
  * Their content must be inspected, otherwise `mvn`/`gradle`/`git commit` are just
@@ -529,6 +650,11 @@ function buildInputsFor(
 				}
 			}
 		}
+	}
+
+	// `make`：载荷在 Makefile 里（`make clean` → `rm -rf …`），必须当构建输入检查。
+	if (command.program === "make" || command.program === "gmake") {
+		out.push(...makeInputs(command, options));
 	}
 
 	return [...new Set(out)];

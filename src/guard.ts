@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { basename } from "node:path";
 import { auditLog } from "./audit";
 import {
 	type CandidateConfigFile,
@@ -16,11 +17,14 @@ import {
 } from "./decide";
 import { extractSubjects } from "./extract";
 import { LEVEL_API_KINDS, type ApiRule } from "./levels";
+import { makeTargetsFromArgv, maskMakefile, type MakeSelection } from "./makefile";
 import { canonicalize } from "./paths";
 import {
+	barePathTokens,
 	classifyExecutable,
 	detectLangs,
 	isDestructiveAndDynamic,
+	isMakefile,
 	moduleCandidates,
 	OPAQUE_EXT,
 	scanApis,
@@ -104,6 +108,7 @@ function isPathLiteral(value: string): boolean {
 function buildAllowedKindsAt(
 	text: string,
 	kindsForLiteral: (literal: string) => readonly ApiKind[] | null,
+	barePaths = false,
 ): (line: number) => readonly ApiKind[] | undefined {
 	const lines = text.split("\n");
 	const varLits = new Map<string, string[]>();
@@ -134,6 +139,12 @@ function buildAllowedKindsAt(
 			const literal = match[1] ?? "";
 			if (isPathLiteral(literal)) {
 				literals.add(literal);
+			}
+		}
+		if (barePaths) {
+			// Makefile recipe 的路径一般不加引号（`rm -rf /abs/x`）。
+			for (const token of barePathTokens(lineText)) {
+				literals.add(token);
 			}
 		}
 		for (const entry of bound) {
@@ -190,6 +201,36 @@ function ruleAskApprove(policy: Policy, ruleId?: string): boolean {
 		return false;
 	}
 	return policy.rules.find((entry) => entry.id === ruleId)?.askApprove === true;
+}
+
+/** 本次调用里 `make` 命令请求的 target（Makefile 只扫对应 recipe）；没跑 make → undefined。 */
+function makeSelectionOf(subjects: readonly Subject[]): MakeSelection | undefined {
+	let saw = false;
+	let includeDefault = false;
+	const targets: string[] = [];
+	for (const subject of subjects) {
+		if (subject.kind !== "command") continue;
+		if (subject.program !== "make" && subject.program !== "gmake") continue;
+		saw = true;
+		const index = subject.argv.findIndex(
+			(entry) => basename(entry) === subject.program,
+		);
+		const args = subject.argv.slice(index >= 0 ? index + 1 : 1);
+		const selection = makeTargetsFromArgv(args);
+		if (selection.targets) {
+			targets.push(...selection.targets);
+		}
+		if (selection.includeDefault) {
+			includeDefault = true;
+		}
+	}
+	if (!saw) {
+		return undefined;
+	}
+	return {
+		...(targets.length > 0 ? { targets: [...new Set(targets)] } : {}),
+		...(includeDefault ? { includeDefault: true } : {}),
+	};
 }
 
 
@@ -294,6 +335,13 @@ export class PermissionGuard {
 			const hit = policy.rules.find((rule) =>
 				ruleMatches(rule, subject, options.toolName, identity, caseInsensitive),
 			);
+			if (hit?.level) {
+				// make 的 recipe 里可能是静态归因不到的 `$(VAR)`：档位按命令主体命中的那个组
+				// （`make -C dir` → dir 的组）来，否则会掉到 read_only 兜底。
+				if (subject.program === "make" || subject.program === "gmake") {
+					levelsInPlay.add(hit.level);
+				}
+			}
 			if (hit?.askApprove === true) {
 				askApproveInPlay = true;
 			}
@@ -517,11 +565,13 @@ export class PermissionGuard {
 					allTargets.add(file);
 				}
 			}
+			const makeSelection = makeSelectionOf(extraction.subjects);
 			const scan = scanScriptFiles([...allTargets], {
 				needles: deriveNeedles(policy),
 				cwd,
 				env: this.env,
 				shouldSkip: isIgnored,
+				...(makeSelection ? { makeSelection } : {}),
 			});
 			// 4a) 脚本内容里出现的路径也会引入档位（例如脚本里写了受管路径）
 			for (const path of scan.contentPaths) {
@@ -545,7 +595,11 @@ export class PermissionGuard {
 				}> = [];
 				for (const file of scan.scanned) {
 					try {
-						const text = readFileSync(file, "utf8");
+						const raw = readFileSync(file, "utf8");
+						// Makefile：只看被请求 target 的 recipe（与 scanOne 同一口径）。
+						const text = isMakefile(file)
+							? maskMakefile(raw, makeSelection)
+							: raw;
 						texts.push({ file, text, langs: detectLangs(file, text) });
 					} catch {
 						// 读不到就交给下面的 script-unreadable
@@ -595,7 +649,11 @@ export class PermissionGuard {
 				for (const { file, text, langs } of texts) {
 					// 按「path - command」配对：每行按自己提到的路径所在的档位判
 					// （多条路径取交集）；该行没有可用路径信息时回退最严档位。
-					const allowedKindsAt = buildAllowedKindsAt(text, kindsForLiteral);
+					const allowedKindsAt = buildAllowedKindsAt(
+						text,
+						kindsForLiteral,
+						isMakefile(file),
+					);
 					for (const finding of scanApis(text, {
 						...apiPolicy,
 						langs,
